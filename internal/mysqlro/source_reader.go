@@ -44,7 +44,8 @@ const sourceThreadsQuery = `SELECT /*loadmon_source_collector*/
 FROM performance_schema.threads
 WHERE TYPE = 'FOREGROUND'
   AND PROCESSLIST_ID IS NOT NULL
-  AND PROCESSLIST_ID <> CONNECTION_ID()`
+  AND PROCESSLIST_ID <> CONNECTION_ID()
+  AND COALESCE(PROCESSLIST_USER, '') <> SUBSTRING_INDEX(USER(), '@', 1)`
 
 const sourceCurrentQuery = `SELECT /*loadmon_source_collector*/
   e.THREAD_ID,
@@ -58,7 +59,8 @@ const sourceCurrentQuery = `SELECT /*loadmon_source_collector*/
   e.NESTING_EVENT_ID,
   t.PROCESSLIST_ID,
   t.TYPE,
-  (t.PROCESSLIST_ID = CONNECTION_ID()) AS IS_COLLECTOR
+  (t.PROCESSLIST_ID = CONNECTION_ID()
+    OR t.PROCESSLIST_USER = SUBSTRING_INDEX(USER(), '@', 1)) AS IS_COLLECTOR
 FROM performance_schema.events_statements_current e
 JOIN performance_schema.threads t ON t.THREAD_ID = e.THREAD_ID`
 
@@ -74,7 +76,8 @@ const sourceHistoryQuery = `SELECT /*loadmon_source_collector*/
   e.NESTING_EVENT_ID,
   t.PROCESSLIST_ID,
   t.TYPE,
-  (t.PROCESSLIST_ID = CONNECTION_ID()) AS IS_COLLECTOR
+  (t.PROCESSLIST_ID = CONNECTION_ID()
+    OR t.PROCESSLIST_USER = SUBSTRING_INDEX(USER(), '@', 1)) AS IS_COLLECTOR
 FROM performance_schema.events_statements_history e
 JOIN performance_schema.threads t ON t.THREAD_ID = e.THREAD_ID`
 
@@ -90,7 +93,8 @@ const sourceHistoryLongQuery = `SELECT /*loadmon_source_collector*/
   e.NESTING_EVENT_ID,
   t.PROCESSLIST_ID,
   t.TYPE,
-  (t.PROCESSLIST_ID = CONNECTION_ID()) AS IS_COLLECTOR
+  (t.PROCESSLIST_ID = CONNECTION_ID()
+    OR t.PROCESSLIST_USER = SUBSTRING_INDEX(USER(), '@', 1)) AS IS_COLLECTOR
 FROM performance_schema.events_statements_history_long e
 LEFT JOIN performance_schema.threads t ON t.THREAD_ID = e.THREAD_ID`
 
@@ -254,6 +258,10 @@ func (r *SourceReader) applySourceDigestTexts(
 	seen := make(map[string]struct{}, len(snapshot.Observations))
 	digests := make([]string, 0, len(snapshot.Observations))
 	for _, observation := range snapshot.Observations {
+		if observation.DigestStatus == model.DigestTemplateAvailable &&
+			observation.DigestText != nil {
+			continue
+		}
 		digest := sourceDigestFromTemplateID(observation.TemplateID)
 		if digest == "" {
 			continue
@@ -268,16 +276,21 @@ func (r *SourceReader) applySourceDigestTexts(
 	texts := r.readSourceDigestTexts(ctx, snapshot, digests)
 	for index := range snapshot.Observations {
 		observation := &snapshot.Observations[index]
-		observation.DigestStatus = model.DigestTemplateMissing
-		entry, found := texts[sourceDigestFromTemplateID(observation.TemplateID)]
-		if !found {
+		if observation.DigestStatus == "" {
+			observation.DigestStatus = model.DigestTemplateMissing
+		}
+		if observation.DigestStatus == model.DigestTemplateAvailable &&
+			observation.DigestText != nil {
 			continue
 		}
-		observation.DigestStatus = entry.Status
-		if entry.Template != nil {
-			text := *entry.Template
-			observation.DigestText = &text
+		entry, found := texts[sourceDigestFromTemplateID(observation.TemplateID)]
+		if !found || entry.Status != model.DigestTemplateAvailable ||
+			entry.Template == nil {
+			continue
 		}
+		text := *entry.Template
+		observation.DigestText = &text
+		observation.DigestStatus = model.DigestTemplateAvailable
 	}
 }
 
@@ -864,6 +877,12 @@ func (r *SourceReader) readSourceTable(
 				sqlText.String,
 				maxLength,
 			)
+			normalized, status := privacy.NormalizeSQLText(sqlText.String, maxLength)
+			observation.DigestStatus = status
+			if status == model.DigestTemplateAvailable {
+				text := normalized
+				observation.DigestText = &text
+			}
 		}
 		snapshot.Observations = append(snapshot.Observations, observation)
 	}

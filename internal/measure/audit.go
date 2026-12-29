@@ -270,17 +270,19 @@ var legacyFixedSignalGlobalStatusVariables = map[string]struct{}{
 }
 
 var allowedCollectorFunctions = map[string]struct{}{
-	"cast":           {},
-	"coalesce":       {},
-	"connection_id":  {},
-	"count":          {},
-	"greatest":       {},
-	"max":            {},
-	"now":            {},
-	"sum":            {},
-	"timestampdiff":  {},
-	"unix_timestamp": {},
-	"version":        {},
+	"cast":            {},
+	"coalesce":        {},
+	"connection_id":   {},
+	"count":           {},
+	"greatest":        {},
+	"max":             {},
+	"now":             {},
+	"substring_index": {},
+	"sum":             {},
+	"timestampdiff":   {},
+	"unix_timestamp":  {},
+	"user":            {},
+	"version":         {},
 }
 
 type collectorTable struct {

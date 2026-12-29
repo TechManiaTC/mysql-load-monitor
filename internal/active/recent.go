@@ -53,6 +53,17 @@ func BuildRecent(query Query) RecentDocument {
 	byKey := make(map[string]*RecentStatement)
 	order := []string{}
 	var latestAt *time.Time
+	collectorThreads := make(map[uint64]struct{})
+	for _, row := range query.Observations {
+		if row.Observations == nil || row.Observations.Attribution == nil {
+			continue
+		}
+		for _, thread := range row.Observations.Attribution.Activity.Threads {
+			if thread.Collector {
+				collectorThreads[thread.ThreadID] = struct{}{}
+			}
+		}
+	}
 	for _, row := range query.Observations {
 		if row.Observations == nil {
 			continue
@@ -64,6 +75,9 @@ func BuildRecent(query Query) RecentDocument {
 		digestByID := digestTemplates(row)
 		if row.Observations.Source != nil {
 			for _, observation := range row.Observations.Source.Observations {
+				if _, collector := collectorThreads[observation.ThreadID]; collector {
+					continue
+				}
 				if observation.EndEventID == nil {
 					continue
 				}
@@ -118,6 +132,12 @@ func BuildRecent(query Query) RecentDocument {
 		}
 		if row.Observations.Attribution != nil {
 			for _, thread := range row.Observations.Attribution.Activity.Threads {
+				if thread.Collector {
+					continue
+				}
+				if _, collector := collectorThreads[thread.ThreadID]; collector {
+					continue
+				}
 				for _, hist := range thread.History {
 					if hist.EndEventID == nil {
 						continue
