@@ -51,6 +51,7 @@ node_modules/
 /.cache/
 /.docker-config-check/
 /.worktrees/
+/.agents/skills/dashboard-layout-skill/
 .idea/
 .vscode/
 *.swp
