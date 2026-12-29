@@ -158,6 +158,12 @@ func BuildRecent(query Query) RecentDocument {
 						}
 					}
 					statement := byKey[key]
+					if row.CollectedAt.Before(statement.FirstSeenAt) {
+						statement.FirstSeenAt = row.CollectedAt.UTC()
+					}
+					if row.CollectedAt.After(statement.ObservedAt) {
+						statement.ObservedAt = row.CollectedAt.UTC()
+					}
 					if hist.ElapsedNS != nil && *hist.ElapsedNS >= 0 && statement.ElapsedNS == nil {
 						value := *hist.ElapsedNS
 						statement.ElapsedNS = &value
@@ -188,7 +194,14 @@ func BuildRecent(query Query) RecentDocument {
 		document.Statements = append(document.Statements, statement)
 	}
 	sort.SliceStable(document.Statements, func(i, j int) bool {
-		return document.Statements[i].ObservedAt.After(document.Statements[j].ObservedAt)
+		left, right := document.Statements[i], document.Statements[j]
+		if !left.FirstSeenAt.Equal(right.FirstSeenAt) {
+			return left.FirstSeenAt.After(right.FirstSeenAt)
+		}
+		if left.ThreadID != right.ThreadID {
+			return left.ThreadID < right.ThreadID
+		}
+		return left.EventID > right.EventID
 	})
 	document.SnapshotAt = latestAt
 	if latestAt != nil && !query.Now.IsZero() && query.Now.UTC().Sub(*latestAt) >= StaleAfter {

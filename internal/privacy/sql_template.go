@@ -214,7 +214,7 @@ func validSQLTemplateIdentifier(value string) bool {
 		return false
 	}
 	for index := 1; index < len(value); index++ {
-		if !isSQLWordPart(value[index]) || value[index] == '$' {
+		if !isSQLWordPart(value[index]) && value[index] != '-' {
 			return false
 		}
 	}

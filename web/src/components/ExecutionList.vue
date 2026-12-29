@@ -10,7 +10,7 @@ const props = defineProps({
 });
 
 const query = ref("");
-const sortKey = ref(props.mode === "recent" ? "end" : "duration");
+const sortKey = ref(props.mode === "recent" ? "captured" : "duration");
 const sortDesc = ref(true);
 const opened = ref(new Set());
 const copiedId = ref("");
@@ -98,7 +98,7 @@ const visible = computed(() => {
   if (props.mode === "recent") {
     const now = Date.now();
     rows = rows.filter(({ item }) => {
-      const at = Date.parse(item.observed_at || "");
+      const at = Date.parse(item.first_seen_at || item.observed_at || "");
       if (!Number.isFinite(at)) return false;
       if (now - at > windowMinutes.value * 60_000) return false;
       const elapsed = elapsedOf(item);
@@ -107,9 +107,9 @@ const visible = computed(() => {
     });
   }
   rows.sort((a, b) => {
-    if (sortKey.value === "end") {
-      const at = Date.parse(a.item.observed_at || "") || 0;
-      const bt = Date.parse(b.item.observed_at || "") || 0;
+    if (sortKey.value === "captured") {
+      const at = Date.parse(a.item.first_seen_at || a.item.observed_at || "") || 0;
+      const bt = Date.parse(b.item.first_seen_at || b.item.observed_at || "") || 0;
       if (at !== bt) return sortDesc.value ? bt - at : at - bt;
       return a.index - b.index;
     }
@@ -210,7 +210,7 @@ function detailText(item) {
         <thead>
           <tr>
             <th><button type="button" class="exec-sort" @click="toggleSort('duration')">执行时长 <span>{{ sortKey === 'duration' ? (sortDesc ? '↓' : '↑') : '' }}</span></button></th>
-            <th v-if="mode === 'recent'"><button type="button" class="exec-sort" @click="toggleSort('end')">结束时间 <span>{{ sortKey === 'end' ? (sortDesc ? '↓' : '↑') : '' }}</span></button></th>
+            <th v-if="mode === 'recent'"><button type="button" class="exec-sort" @click="toggleSort('captured')">首次捕获 <span>{{ sortKey === 'captured' ? (sortDesc ? '↓' : '↑') : '' }}</span></button></th>
             <th v-else>状态</th>
             <th>脱敏 SQL</th>
             <th>线程</th>
@@ -226,7 +226,7 @@ function detailText(item) {
                   <strong :class="{ hot: (elapsedOf(item) ?? observedOf(item) ?? 0) >= 10_000_000_000 }">{{ durationLabel(item) }}</strong>
                 </button>
               </td>
-              <td v-if="mode === 'recent'">{{ formatClock(item.observed_at) }}</td>
+              <td v-if="mode === 'recent'">{{ formatClock(item.first_seen_at || item.observed_at) }}</td>
               <td v-else><span class="exec-status" :style="{ '--tone': statusOf(item).tone }">{{ statusOf(item).label }}</span></td>
               <td>
                 <code v-if="sqlTextOf(item)" class="exec-code" v-html="highlight(sqlTextOf(item))" />

@@ -1375,7 +1375,7 @@ onBeforeUnmount(() => {
             <template #tabs>
               <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
                 <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
-                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行</button>
+                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行 <span class="tab-count">{{ recentDocument?.statements?.length ?? 0 }}</span></button>
               </div>
             </template>
           </ExecutionList>
@@ -1388,7 +1388,7 @@ onBeforeUnmount(() => {
             <template #tabs>
               <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
                 <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
-                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行</button>
+                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行 <span class="tab-count">{{ recentDocument?.statements?.length ?? 0 }}</span></button>
               </div>
             </template>
           </ExecutionList>
