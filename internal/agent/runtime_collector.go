@@ -57,7 +57,7 @@ func openRuntimeDB(dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(2)
+	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
 	return db, nil
 }
