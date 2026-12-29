@@ -88,6 +88,7 @@ const navigationContext = ref({
 const session = ref(null);
 const overview = ref(null);
 const loading = ref(true);
+const overviewRefreshing = ref(false);
 const loadError = ref("");
 const logoutError = ref("");
 const loggingOut = ref(false);
@@ -971,7 +972,8 @@ function returnToLogin() {
 async function loadOverview() {
   if (overviewInFlight) return;
   overviewInFlight = true;
-  loading.value = true;
+  if (overview.value) overviewRefreshing.value = true;
+  else loading.value = true;
   loadError.value = "";
   try {
     const [sessionDocument, overviewDocument, eventsResult] = await Promise.all([
@@ -998,6 +1000,7 @@ async function loadOverview() {
   } finally {
     overviewInFlight = false;
     loading.value = false;
+    overviewRefreshing.value = false;
   }
 }
 
@@ -1328,8 +1331,8 @@ onBeforeUnmount(() => {
           <button class="control-button" type="button" :aria-label="paused ? '继续' : '暂停'" :title="paused ? '继续' : '暂停'" @click="togglePaused">
             <Play v-if="paused" :size="16" aria-hidden="true" /><Pause v-else :size="16" aria-hidden="true" />{{ paused ? "继续" : "暂停" }}
           </button>
-          <button class="control-button icon-only" type="button" aria-label="刷新" title="刷新" :disabled="loading || activeLoading || recentLoading" @click="refreshCurrent">
-            <RefreshCw :class="{ spin: loading || activeLoading || recentLoading }" :size="17" aria-hidden="true" />
+          <button class="control-button icon-only" type="button" aria-label="刷新" title="刷新" :disabled="loading || overviewRefreshing || activeLoading || recentLoading" @click="refreshCurrent">
+            <RefreshCw :class="{ spin: loading || overviewRefreshing || activeLoading || recentLoading }" :size="17" aria-hidden="true" />
           </button>
         </div>
       </header>
