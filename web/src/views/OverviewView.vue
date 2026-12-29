@@ -44,6 +44,7 @@ import {
 import {
   STATUS_FILTERS,
   filterInstances,
+  resolveOverviewEventTargets,
   resolveSelection,
   statusCounts,
 } from "../overviewModel.js";
@@ -219,27 +220,30 @@ const selectedReplayHref = computed(() => {
     instance: selectedInstanceId.value || "",
   });
 });
-const fallbackEvent = computed(() => {
-  const events = Array.isArray(overview.value?.events) ? overview.value.events : [];
-  const preferredInstance = selectedInstanceId.value || instances.value[0]?.instance_id || "";
-  const byInstance = events.filter((item) => !preferredInstance || item.instance_id === preferredInstance);
-  const active = byInstance.find((item) => item.state === "active") || events.find((item) => item.state === "active");
-  if (active?.id) return active;
-  const recovered = byInstance.find((item) => item.state === "recovered") || events.find((item) => item.state === "recovered");
-  if (recovered?.id) return recovered;
-  return [...byInstance, ...events].find((item) => item.id) || null;
-});
+const overviewEventTargets = computed(() =>
+  resolveOverviewEventTargets({
+    selectedInstanceId: selectedInstanceId.value,
+    selectedEvent: selectedEvent.value,
+    events: overview.value?.events,
+  }),
+);
 const navEventHref = computed(() => {
-  if (selectedEventHref.value) return selectedEventHref.value;
-  const event = fallbackEvent.value;
-  if (!event?.id) return "";
-  return buildNavigationUrl({ ...overviewNavigationContext(), view: "diagnosis", event: event.id, instance: event.instance_id || selectedInstanceId.value || "" });
+  const target = overviewEventTargets.value;
+  return buildNavigationUrl({
+    ...overviewNavigationContext(),
+    view: "diagnosis",
+    event: target.diagnosisEventId,
+    instance: target.instanceId,
+  });
 });
 const navReplayHref = computed(() => {
-  if (selectedReplayHref.value) return selectedReplayHref.value;
-  const event = fallbackEvent.value;
-  if (!event?.id) return "";
-  return buildNavigationUrl({ ...overviewNavigationContext(), view: "replay", event: event.id, instance: event.instance_id || selectedInstanceId.value || "" });
+  const target = overviewEventTargets.value;
+  return buildNavigationUrl({
+    ...overviewNavigationContext(),
+    view: "replay",
+    event: target.replayEventId,
+    instance: target.instanceId,
+  });
 });
 
 const capabilityNames = {
@@ -1261,27 +1265,11 @@ onBeforeUnmount(() => {
             <LayoutGrid :size="16" aria-hidden="true" />
             实例总览
           </span>
-          <a
-            v-if="navEventHref"
-            class="nav-item nav-link"
-            :href="navEventHref"
-          >
+          <a class="nav-item nav-link" :href="navEventHref">
             <Activity :size="16" aria-hidden="true" />
             异常诊断
           </a>
-          <a v-else class="nav-item nav-link" href="/events/no-event">
-            <Activity :size="16" aria-hidden="true" />
-            异常诊断
-          </a>
-          <a
-            v-if="navReplayHref"
-            class="nav-item nav-link"
-            :href="navReplayHref"
-          >
-            <Rewind :size="16" aria-hidden="true" />
-            现场回放
-          </a>
-          <a v-else class="nav-item nav-link" href="/events/no-event/replay">
+          <a class="nav-item nav-link" :href="navReplayHref">
             <Rewind :size="16" aria-hidden="true" />
             现场回放
           </a>

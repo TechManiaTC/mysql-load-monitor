@@ -1,3 +1,5 @@
+import { NO_EVENT_ID } from "./eventState.js";
+
 export const STATUS_FILTERS = [
   { key: "all", label: "全部", statuses: [] },
   { key: "abnormal", label: "异常", statuses: ["abnormal"] },
@@ -76,6 +78,50 @@ export function resolveSelection(visibleInstances, selectedId) {
     return candidate;
   }
   return visible[0]?.instance_id ?? null;
+}
+
+export function resolveOverviewEventTargets({
+  selectedInstanceId = "",
+  selectedEvent = null,
+  events = [],
+} = {}) {
+  const instanceId = String(selectedInstanceId ?? "").trim();
+  if (selectedEvent?.hrefId) {
+    const unconfirmed = selectedEvent.kind === "unconfirmed";
+    return {
+      instanceId:
+        instanceId ||
+        String(selectedEvent?.event?.instance_id ?? "").trim(),
+      diagnosisEventId: selectedEvent.hrefId,
+      replayEventId: unconfirmed ? NO_EVENT_ID : selectedEvent.hrefId,
+      replayAvailable: !unconfirmed,
+    };
+  }
+
+  const candidates = (Array.isArray(events) ? events : []).filter(
+    (event) =>
+      event?.id &&
+      (!instanceId || event.instance_id === instanceId),
+  );
+  const fallback =
+    candidates.find((event) => event.state === "active") ||
+    candidates.find((event) => event.state === "recovered") ||
+    candidates[0] ||
+    null;
+  if (fallback) {
+    return {
+      instanceId: fallback.instance_id || instanceId,
+      diagnosisEventId: fallback.id,
+      replayEventId: fallback.id,
+      replayAvailable: true,
+    };
+  }
+  return {
+    instanceId,
+    diagnosisEventId: NO_EVENT_ID,
+    replayEventId: NO_EVENT_ID,
+    replayAvailable: false,
+  };
 }
 
 export function parseOverviewSearch(search) {

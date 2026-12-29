@@ -44,6 +44,8 @@ import {
 } from "../replay/model";
 import {
   classifyEventFailure,
+  isNoEventId,
+  resolveEmptyEventState,
   resolveEventRecordFailure,
   resolveReplayWindowFailure,
 } from "../eventState";
@@ -111,6 +113,11 @@ const navigationContext = ref({
   view: "replay",
   event: props.eventId,
 });
+const emptyState = computed(() =>
+  isNoEventId(props.eventId)
+    ? resolveEmptyEventState("replay", navigationContext.value.instance)
+    : null,
+);
 
 const session = ref(null);
 const detail = ref(null);
@@ -675,6 +682,9 @@ const errorAction = computed(() => {
   if (error.kind === "not_found") {
     return { href: overviewHref.value, label: "返回实例总览" };
   }
+  if (error.kind === "empty") {
+    return { href: overviewHref.value, label: "返回实例总览" };
+  }
   return null;
 });
 const errorCanRetry = computed(() =>
@@ -849,6 +859,15 @@ async function loadReplay() {
   sidebarError.value = "";
   logoutError.value = "";
   try {
+    if (emptyState.value) {
+      session.value = await getSession();
+      pageError.value = {
+        ...emptyState.value,
+        status: 200,
+        code: "no_event",
+      };
+      return;
+    }
     const [sessionDocument, eventDetail] = await Promise.all([
       getSession(),
       getEvent(props.eventId),

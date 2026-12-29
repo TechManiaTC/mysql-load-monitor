@@ -41,6 +41,8 @@ import LockChainPanel from "../components/LockChainPanel.vue";
 import {
   classifyEventFailure,
   eventPrimaryPanel,
+  isNoEventId,
+  resolveEmptyEventState,
   resolveEventRecordFailure,
 } from "../eventState";
 import {
@@ -104,6 +106,11 @@ const navigationContext = ref({
   view: "diagnosis",
   event: props.eventId,
 });
+const emptyState = computed(() =>
+  isNoEventId(props.eventId)
+    ? resolveEmptyEventState("diagnosis", navigationContext.value.instance)
+    : null,
+);
 const canonicalInitialUrl = buildNavigationUrl(navigationContext.value);
 if (
   canonicalInitialUrl !==
@@ -1529,6 +1536,12 @@ async function loadEvent() {
   accessFailure.value = null;
   clearWorkloadSourcePanels();
   try {
+    if (emptyState.value) {
+      session.value = await getSession();
+      detail.value = null;
+      workload.value = null;
+      return;
+    }
     const [sessionDocument, eventDocumentValue] = await Promise.all([
       getSession(),
       getEvent(props.eventId),
@@ -1681,7 +1694,7 @@ onMounted(loadEvent);
       </p>
 
       <section
-        v-if="hasNavigationContext"
+        v-if="hasNavigationContext && !emptyState"
         class="navigation-context"
         aria-label="当前现场定位"
       >
@@ -1719,6 +1732,22 @@ onMounted(loadEvent);
       <section v-if="loading" class="loading-state" aria-live="polite">
         <RefreshCw class="spin" :size="20" aria-hidden="true" />
         正在读取事件
+      </section>
+
+      <section
+        v-else-if="emptyState"
+        class="error-state event-message-state"
+        data-state="empty"
+      >
+        <History :size="24" aria-hidden="true" />
+        <div>
+          <h2>{{ emptyState.title }}</h2>
+          <p>{{ emptyState.message }}</p>
+          <a class="secondary-button button-link" :href="overviewHref">
+            <ArrowLeft :size="16" aria-hidden="true" />
+            返回实例总览
+          </a>
+        </div>
       </section>
 
       <section v-else-if="notFound" class="error-state event-message-state" role="alert">

@@ -1,3 +1,27 @@
+export const NO_EVENT_ID = "no-event";
+
+export function isNoEventId(value) {
+  return value === NO_EVENT_ID;
+}
+
+export function resolveEmptyEventState(view, instanceId = "") {
+  const scoped = String(instanceId ?? "").trim() !== "";
+  if (view === "replay") {
+    return {
+      kind: "empty",
+      title: scoped ? "当前实例暂无可回放事件" : "暂无可回放事件",
+      message: "当前没有已确认的异常事件，无法进入现场回放。",
+      retry: false,
+    };
+  }
+  return {
+    kind: "empty",
+    title: scoped ? "当前实例暂无异常事件" : "暂无异常事件",
+    message: "当前没有可诊断的已确认事件或未确认观察。",
+    retry: false,
+  };
+}
+
 export function classifyEventFailure(
   error,
   fallback = "无法读取事件",
