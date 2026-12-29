@@ -1,0 +1,13 @@
+{
+  "server_url": "https://loadmon.example.invalid:8443",
+  "ca_file": "/etc/loadmon/tls/ca.crt",
+  "token_file": "/run/secrets/loadmon-agent-token",
+  "instance_id": "example-db-01",
+  "target_database": "example_target",
+  "queue_path": "/var/lib/loadmon-agent/agent-queue.db",
+  "mysql_pid": 12345,
+  "request_timeout": "10s",
+  "collection_timeout": "2s",
+  "reconnect_delay": "5s",
+  "status_interval": "10s"
+}

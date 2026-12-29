@@ -1,0 +1,52 @@
+# Repository metadata and local toolchains
+.git
+.gitignore
+.worktrees
+.scratch
+.tools
+.cache
+.docker-config-check
+
+# Build outputs and runtime state
+bin
+dist
+data
+tmp
+artifacts
+measure-runs
+.timing-runs
+.validation-runs
+.preview-validation-runs
+.personal-validation-runs
+.docker-b-validation-runs
+coverage
+
+# Assets rebuilt before image construction; the committed embed stays in internal/server/webdist
+web
+prototype
+docs
+scripts
+deploy
+
+# Local configuration, credentials and databases
+.env
+.env.*
+*.dsn
+*.local.json
+*.db
+**/*.db
+*.sqlite
+**/*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.wal
+*.shm
+*.pem
+**/*.pem
+*.key
+**/*.key
+*.log
+*.pprof
+*.exe
+*.test
+*.out
