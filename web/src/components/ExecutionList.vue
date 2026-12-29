@@ -1,7 +1,7 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { ChevronDown, ChevronRight, Copy, Search } from "@lucide/vue";
-import { isBusinessSQL } from "../executionListModel.js";
+import { matchesRecentStatement } from "../executionListModel.js";
 
 const props = defineProps({
   mode: { type: String, required: true },
@@ -9,18 +9,39 @@ const props = defineProps({
   snapshotAt: { type: String, default: "" },
   disconnected: { type: Boolean, default: false },
   targetDatabase: { type: String, default: "" },
+  initialScopeFilter: { type: String, default: "target_database" },
+  initialBusinessOnly: { type: Boolean, default: true },
+  initialWindowMinutes: { type: Number, default: 5 },
+  initialMinElapsedMs: { type: Number, default: 0 },
+  initialQuery: { type: String, default: "" },
 });
+const emit = defineEmits(["filters-change"]);
 
-const query = ref("");
+const query = ref(props.initialQuery);
 const sortKey = ref(props.mode === "recent" ? "captured" : "duration");
 const sortDesc = ref(true);
 const opened = ref(new Set());
 const copiedId = ref("");
-const windowMinutes = ref(5);
-const minElapsedMs = ref(0);
-const scopeFilter = ref("target_database");
-const businessOnly = ref(true);
+const windowMinutes = ref(props.initialWindowMinutes);
+const minElapsedMs = ref(props.initialMinElapsedMs);
+const scopeFilter = ref(props.initialScopeFilter);
+const businessOnly = ref(props.initialBusinessOnly);
 let copyTimer = null;
+
+function currentRecentFilters() {
+  return {
+    scopeFilter: scopeFilter.value,
+    businessOnly: businessOnly.value,
+    windowMinutes: windowMinutes.value,
+    minElapsedMs: minElapsedMs.value,
+    query: query.value,
+  };
+}
+
+watch(
+  [query, scopeFilter, businessOnly, windowMinutes, minElapsedMs],
+  () => emit("filters-change", currentRecentFilters()),
+);
 
 function elapsedOf(item) {
   if (item.elapsed_ns !== null && item.elapsed_ns !== undefined && Number.isFinite(Number(item.elapsed_ns))) return Number(item.elapsed_ns);
@@ -98,19 +119,13 @@ function tableNames(item) {
   return names;
 }
 const visible = computed(() => {
-  let rows = (props.statements || []).map((item, index) => ({ item, index })).filter(({ item }) => matches(item));
+  let rows = (props.statements || []).map((item, index) => ({ item, index }));
   if (props.mode === "recent") {
     const now = Date.now();
-    rows = rows.filter(({ item }) => {
-      if (scopeFilter.value !== "all" && (item.scope || "unknown") !== scopeFilter.value) return false;
-      if (businessOnly.value && !isBusinessSQL(item)) return false;
-      const at = Date.parse(item.first_seen_at || item.observed_at || "");
-      if (!Number.isFinite(at)) return false;
-      if (now - at > windowMinutes.value * 60_000) return false;
-      const elapsed = elapsedOf(item);
-      if (minElapsedMs.value > 0 && (elapsed === null || elapsed < minElapsedMs.value * 1_000_000)) return false;
-      return true;
-    });
+    const filters = currentRecentFilters();
+    rows = rows.filter(({ item }) => matchesRecentStatement(item, filters, now));
+  } else {
+    rows = rows.filter(({ item }) => matches(item));
   }
   rows.sort((a, b) => {
     if (sortKey.value === "captured") {

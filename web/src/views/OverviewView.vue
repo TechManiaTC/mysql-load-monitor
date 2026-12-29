@@ -47,6 +47,10 @@ import {
   resolveSelection,
   statusCounts,
 } from "../overviewModel.js";
+import {
+  DEFAULT_RECENT_FILTERS,
+  filterRecentStatements,
+} from "../executionListModel.js";
 
 const initialUrl = `${window.location.pathname}${window.location.search}`;
 const safeInitialUrl = sanitizeNavigationUrl(initialUrl);
@@ -100,14 +104,17 @@ const detailMode = ref("live");
 const recentDocument = ref(null);
 const recentLoading = ref(false);
 const recentError = ref("");
+const recentFilters = ref({ ...DEFAULT_RECENT_FILTERS });
 const refreshInterval = ref(5);
 const paused = ref(false);
 const homeScroll = ref(0);
 let overviewTimer = null;
 let activeTimer = null;
 let overviewInFlight = false;
-let activeInFlight = false;
-let requestSeq = 0;
+let activeInFlightInstance = "";
+let recentInFlightInstance = "";
+let activeRequestSeq = 0;
+let recentRequestSeq = 0;
 
 const instances = computed(() => overview.value?.instances ?? []);
 const visibleInstances = computed(() =>
@@ -124,6 +131,12 @@ const selectedInstance = computed(
     visibleInstances.value.find(
       (instance) => instance.instance_id === selectedInstanceId.value,
     ) || null,
+);
+const recentCount = computed(() =>
+  filterRecentStatements(
+    recentDocument.value?.statements || [],
+    recentFilters.value,
+  ).length,
 );
 const instanceCount = computed(
   () => overview.value?.summary?.instances ?? instances.value.length,
@@ -497,6 +510,9 @@ function closeActiveStatements() {
   activeDocument.value = null;
   activeError.value = "";
   activeLoading.value = false;
+  recentDocument.value = null;
+  recentError.value = "";
+  recentLoading.value = false;
 }
 
 function ensureSelection() {
@@ -1006,15 +1022,18 @@ async function loadActiveStatements() {
   if (!activeInstance.value?.instance_id) {
     return;
   }
-  if (activeInFlight) return;
-  activeInFlight = true;
-  const seq = ++requestSeq;
   const requestedInstanceId = activeInstance.value.instance_id;
+  if (activeInFlightInstance === requestedInstanceId) return;
+  activeInFlightInstance = requestedInstanceId;
+  const seq = ++activeRequestSeq;
   activeLoading.value = true;
   activeError.value = "";
   try {
     const document = await getInstanceActive(requestedInstanceId);
-    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+    if (
+      seq === activeRequestSeq &&
+      activeInstance.value?.instance_id === requestedInstanceId
+    ) {
       activeDocument.value = document;
     }
   } catch (error) {
@@ -1022,29 +1041,42 @@ async function loadActiveStatements() {
       returnToLogin();
       return;
     }
-    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+    if (
+      seq === activeRequestSeq &&
+      activeInstance.value?.instance_id === requestedInstanceId
+    ) {
       activeError.value =
         error.status === 404
           ? "实例不存在或当前不可读取"
           : "无法读取活跃语句，请重试";
     }
   } finally {
-    activeInFlight = false;
-    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+    if (activeInFlightInstance === requestedInstanceId) {
+      activeInFlightInstance = "";
+    }
+    if (
+      seq === activeRequestSeq &&
+      activeInstance.value?.instance_id === requestedInstanceId
+    ) {
       activeLoading.value = false;
     }
   }
 }
 
 async function loadRecentStatements() {
-  if (!activeInstance.value?.instance_id || recentLoading.value) return;
+  if (!activeInstance.value?.instance_id) return;
   const requestedInstanceId = activeInstance.value.instance_id;
-  const seq = ++requestSeq;
+  if (recentInFlightInstance === requestedInstanceId) return;
+  recentInFlightInstance = requestedInstanceId;
+  const seq = ++recentRequestSeq;
   recentLoading.value = true;
   recentError.value = "";
   try {
     const document = await getInstanceRecent(requestedInstanceId);
-    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+    if (
+      seq === recentRequestSeq &&
+      activeInstance.value?.instance_id === requestedInstanceId
+    ) {
       recentDocument.value = document;
     }
   } catch (error) {
@@ -1052,11 +1084,22 @@ async function loadRecentStatements() {
       returnToLogin();
       return;
     }
-    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+    if (
+      seq === recentRequestSeq &&
+      activeInstance.value?.instance_id === requestedInstanceId
+    ) {
       recentError.value = error.status === 404 ? "实例不存在或当前不可读取" : "无法读取最近执行，请重试";
     }
   } finally {
-    if (seq === requestSeq) recentLoading.value = false;
+    if (recentInFlightInstance === requestedInstanceId) {
+      recentInFlightInstance = "";
+    }
+    if (
+      seq === recentRequestSeq &&
+      activeInstance.value?.instance_id === requestedInstanceId
+    ) {
+      recentLoading.value = false;
+    }
   }
 }
 
@@ -1078,10 +1121,12 @@ function enterInstance(instance) {
   activeInstance.value = instance;
   activeDocument.value = null;
   recentDocument.value = null;
+  recentFilters.value = { ...DEFAULT_RECENT_FILTERS };
   activeError.value = "";
   recentError.value = "";
   stopPolling();
   void loadActiveStatements();
+  void loadRecentStatements();
   startPolling();
   window.scrollTo(0, 0);
 }
@@ -1113,11 +1158,20 @@ function togglePaused() {
 
 async function refreshCurrent() {
   if (detailOpen.value) {
-    if (detailMode.value === "recent") await loadRecentStatements();
-    else await loadActiveStatements();
+    await Promise.all([
+      loadActiveStatements(),
+      loadRecentStatements(),
+    ]);
   } else {
     await loadOverview();
   }
+}
+
+function updateRecentFilters(filters) {
+  recentFilters.value = {
+    ...DEFAULT_RECENT_FILTERS,
+    ...filters,
+  };
 }
 
 function stopPolling() {
@@ -1174,6 +1228,7 @@ onMounted(async () => {
     refreshInterval.value = 3;
     activeInstance.value = selectedInstance.value;
     void loadActiveStatements();
+    void loadRecentStatements();
   }
   startPolling();
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -1375,7 +1430,7 @@ onBeforeUnmount(() => {
             <template #tabs>
               <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
                 <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
-                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行 <span class="tab-count">{{ recentDocument?.statements?.length ?? 0 }}</span></button>
+                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行 <span class="tab-count">{{ recentDocument ? recentCount : "—" }}</span></button>
               </div>
             </template>
           </ExecutionList>
@@ -1385,11 +1440,17 @@ onBeforeUnmount(() => {
             :statements="recentDocument?.statements || []"
             :disconnected="recentDocument?.disconnected || recentDocument?.freshness === 'stale'"
             :target-database="selectedInstance?.target_database || ''"
+            :initial-scope-filter="recentFilters.scopeFilter"
+            :initial-business-only="recentFilters.businessOnly"
+            :initial-window-minutes="recentFilters.windowMinutes"
+            :initial-min-elapsed-ms="recentFilters.minElapsedMs"
+            :initial-query="recentFilters.query"
+            @filters-change="updateRecentFilters"
           >
             <template #tabs>
               <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
                 <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
-                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行 <span class="tab-count">{{ recentDocument?.statements?.length ?? 0 }}</span></button>
+                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行 <span class="tab-count">{{ recentDocument ? recentCount : "—" }}</span></button>
               </div>
             </template>
           </ExecutionList>
