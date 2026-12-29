@@ -1384,6 +1384,7 @@ onBeforeUnmount(() => {
             mode="recent"
             :statements="recentDocument?.statements || []"
             :disconnected="recentDocument?.disconnected || recentDocument?.freshness === 'stale'"
+            :target-database="selectedInstance?.target_database || ''"
           >
             <template #tabs>
               <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">

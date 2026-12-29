@@ -1,12 +1,14 @@
 <script setup>
 import { computed, ref } from "vue";
 import { ChevronDown, ChevronRight, Copy, Search } from "@lucide/vue";
+import { isBusinessSQL } from "../executionListModel.js";
 
 const props = defineProps({
   mode: { type: String, required: true },
   statements: { type: Array, default: () => [] },
   snapshotAt: { type: String, default: "" },
   disconnected: { type: Boolean, default: false },
+  targetDatabase: { type: String, default: "" },
 });
 
 const query = ref("");
@@ -16,6 +18,8 @@ const opened = ref(new Set());
 const copiedId = ref("");
 const windowMinutes = ref(5);
 const minElapsedMs = ref(0);
+const scopeFilter = ref("target_database");
+const businessOnly = ref(true);
 let copyTimer = null;
 
 function elapsedOf(item) {
@@ -98,6 +102,8 @@ const visible = computed(() => {
   if (props.mode === "recent") {
     const now = Date.now();
     rows = rows.filter(({ item }) => {
+      if (scopeFilter.value !== "all" && (item.scope || "unknown") !== scopeFilter.value) return false;
+      if (businessOnly.value && !isBusinessSQL(item)) return false;
       const at = Date.parse(item.first_seen_at || item.observed_at || "");
       if (!Number.isFinite(at)) return false;
       if (now - at > windowMinutes.value * 60_000) return false;
@@ -189,6 +195,12 @@ function detailText(item) {
         <input v-model="query" type="search" placeholder="搜索 SQL 或表名" aria-label="搜索 SQL 或表名" />
       </label>
       <template v-if="mode === 'recent'">
+        <select v-model="scopeFilter" class="exec-select" aria-label="数据库范围">
+          <option value="target_database">目标库{{ targetDatabase ? " · " + targetDatabase : "" }}</option>
+          <option value="all">全部范围</option>
+          <option value="other_database">其他库</option>
+          <option value="unknown">范围未知</option>
+        </select>
         <select v-model.number="windowMinutes" class="exec-select" aria-label="时间窗口">
           <option :value="1">近 1 分钟</option>
           <option :value="5">近 5 分钟</option>
@@ -200,6 +212,10 @@ function detailText(item) {
           <option :value="1000">≥ 1 s</option>
           <option :value="5000">≥ 5 s</option>
         </select>
+        <label class="exec-toggle">
+          <input v-model="businessOnly" type="checkbox" />
+          <span>仅业务 SQL</span>
+        </label>
       </template>
       <slot name="filters" />
     </div>
@@ -262,6 +278,8 @@ function detailText(item) {
 .exec-search input{outline:0;width:180px;min-width:0;border:0;background:none}
 .exec-select{height:38px;background:#fff;border:1px solid #dae1eb;border-radius:8px;padding:0 11px;font-size:14px}
 .exec-select:hover{border-color:#92b6ff}
+.exec-toggle{display:inline-flex;align-items:center;gap:7px;height:38px;background:#fff;border:1px solid #dae1eb;border-radius:8px;padding:0 11px;font-size:14px;color:#263950;cursor:pointer}
+.exec-toggle input{width:16px;height:16px;margin:0;accent-color:#205ee5}
 .exec-note{margin:0 0 10px;color:#b42318;font-size:14px}
 .exec-panel{background:#fff;border:1px solid #e0e6ee;border-radius:13px;box-shadow:0 2px 4px rgb(32 53 85 / 4%);overflow:auto}
 .exec-table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
