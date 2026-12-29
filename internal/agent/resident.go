@@ -51,6 +51,10 @@ type Collector interface {
 	Close() error
 }
 
+type collectorWarmer interface {
+	warm(ctx context.Context, targetDatabase string) error
+}
+
 type BudgetDecision struct {
 	Collect bool
 	Tasks   []string
@@ -308,6 +312,21 @@ func (s *runnerState) initialize(ctx context.Context) error {
 		}
 		report, err := s.probe(ctx, now)
 		if err == nil {
+			if warmer, ok := s.collector.(collectorWarmer); ok {
+				warmCtx, cancel := context.WithTimeout(ctx, s.collectionTimeout)
+				warmErr := warmer.warm(warmCtx, s.targetDatabase)
+				cancel()
+				if warmErr != nil {
+					writeSafeError(s.stderr, safeErrorCode(warmErr))
+					if err := s.sleeper.Sleep(ctx, s.reconnectDelay); err != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						return err
+					}
+					continue
+				}
+			}
 			s.applyCapability(report)
 			s.generationEpoch = 1
 			s.captureGeneration = captureGeneration(now, s.generationEpoch)

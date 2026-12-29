@@ -275,6 +275,17 @@ func (c *RuntimeCollector) Collect(
 	return trimCollection(collection), nil
 }
 
+func (c *RuntimeCollector) warm(
+	ctx context.Context,
+	targetDatabase string,
+) error {
+	_, err := c.Collect(ctx, CollectionRequest{
+		TargetDatabase: targetDatabase,
+		Tasks:          normalizeCollectionTasks(nil),
+	})
+	return err
+}
+
 func (c *RuntimeCollector) collectSignal(
 	ctx context.Context,
 	clock capture.Clock,
