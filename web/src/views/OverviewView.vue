@@ -25,6 +25,7 @@ import {
 import ApplicationPoolPanel from "../components/ApplicationPoolPanel.vue";
 import ExecutionList from "../components/ExecutionList.vue";
 import {
+  getEvents,
   getInstanceActive,
   getInstanceRecent,
   getOverview,
@@ -203,6 +204,28 @@ const selectedReplayHref = computed(() => {
     event: selectedEvent.value.hrefId,
     instance: selectedInstanceId.value || "",
   });
+});
+const fallbackEvent = computed(() => {
+  const events = Array.isArray(overview.value?.events) ? overview.value.events : [];
+  const preferredInstance = selectedInstanceId.value || instances.value[0]?.instance_id || "";
+  const byInstance = events.filter((item) => !preferredInstance || item.instance_id === preferredInstance);
+  const active = byInstance.find((item) => item.state === "active") || events.find((item) => item.state === "active");
+  if (active?.id) return active;
+  const recovered = byInstance.find((item) => item.state === "recovered") || events.find((item) => item.state === "recovered");
+  if (recovered?.id) return recovered;
+  return [...byInstance, ...events].find((item) => item.id) || null;
+});
+const navEventHref = computed(() => {
+  if (selectedEventHref.value) return selectedEventHref.value;
+  const event = fallbackEvent.value;
+  if (!event?.id) return "";
+  return buildNavigationUrl({ ...overviewNavigationContext(), view: "diagnosis", event: event.id, instance: event.instance_id || selectedInstanceId.value || "" });
+});
+const navReplayHref = computed(() => {
+  if (selectedReplayHref.value) return selectedReplayHref.value;
+  const event = fallbackEvent.value;
+  if (!event?.id) return "";
+  return buildNavigationUrl({ ...overviewNavigationContext(), view: "replay", event: event.id, instance: event.instance_id || selectedInstanceId.value || "" });
 });
 
 const capabilityNames = {
@@ -935,12 +958,20 @@ async function loadOverview() {
   loading.value = true;
   loadError.value = "";
   try {
-    const [sessionDocument, overviewDocument] = await Promise.all([
+    const [sessionDocument, overviewDocument, eventsResult] = await Promise.all([
       getSession(),
       getOverview(),
+      getEvents().catch(() => null),
     ]);
     session.value = sessionDocument;
-    overview.value = overviewDocument;
+    overview.value = {
+      ...overviewDocument,
+      events: Array.isArray(overviewDocument?.events) && overviewDocument.events.length
+        ? overviewDocument.events
+        : Array.isArray(eventsResult?.events)
+          ? eventsResult.events
+          : [],
+    };
     ensureSelection();
   } catch (error) {
     if (error.status === 401) {
@@ -1173,29 +1204,29 @@ onBeforeUnmount(() => {
             实例总览
           </span>
           <a
-            v-if="selectedEventHref"
+            v-if="navEventHref"
             class="nav-item nav-link"
-            :href="selectedEventHref"
+            :href="navEventHref"
           >
             <Activity :size="16" aria-hidden="true" />
             异常诊断
           </a>
-          <span v-else class="nav-item" aria-disabled="true">
+          <a v-else class="nav-item nav-link" href="/events/no-event">
             <Activity :size="16" aria-hidden="true" />
             异常诊断
-          </span>
+          </a>
           <a
-            v-if="selectedReplayHref"
+            v-if="navReplayHref"
             class="nav-item nav-link"
-            :href="selectedReplayHref"
+            :href="navReplayHref"
           >
             <Rewind :size="16" aria-hidden="true" />
             现场回放
           </a>
-          <span v-else class="nav-item" aria-disabled="true">
+          <a v-else class="nav-item nav-link" href="/events/no-event/replay">
             <Rewind :size="16" aria-hidden="true" />
             现场回放
-          </span>
+          </a>
         </nav>
 
         <div class="topbar-actions">
@@ -1333,12 +1364,6 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <template v-else>
-          <div class="detail-tabs-bar">
-            <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
-              <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
-              <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行</button>
-            </div>
-          </div>
           <p v-if="activeError && detailMode === 'live'" class="inline-error" role="alert">{{ activeError }}</p>
           <p v-if="recentError && detailMode === 'recent'" class="inline-error" role="alert">{{ recentError }}</p>
           <ExecutionList
@@ -1346,13 +1371,27 @@ onBeforeUnmount(() => {
             mode="live"
             :statements="activeDocument?.statements || []"
             :disconnected="activeDocument?.disconnected || activeDocument?.freshness === 'stale'"
-          />
+          >
+            <template #tabs>
+              <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
+                <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
+                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行</button>
+              </div>
+            </template>
+          </ExecutionList>
           <ExecutionList
             v-else
             mode="recent"
             :statements="recentDocument?.statements || []"
             :disconnected="recentDocument?.disconnected || recentDocument?.freshness === 'stale'"
-          />
+          >
+            <template #tabs>
+              <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
+                <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
+                <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行</button>
+              </div>
+            </template>
+          </ExecutionList>
           <div v-if="selectedInstance" class="secondary-entry">
             <span>{{ selectedInstance.instance_number }} · {{ selectedInstance.target_database || '—' }}</span>
             <a v-if="selectedEventHref" :href="selectedEventHref">异常诊断</a>

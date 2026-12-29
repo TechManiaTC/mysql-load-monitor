@@ -183,7 +183,8 @@ function detailText(item) {
 <template>
   <div>
     <div class="exec-bar">
-      <label class="exec-search">
+      <slot name="tabs" />
+      <label class="exec-search end">
         <Search :size="16" aria-hidden="true" />
         <input v-model="query" type="search" placeholder="搜索 SQL 或表名" aria-label="搜索 SQL 或表名" />
       </label>
@@ -203,8 +204,8 @@ function detailText(item) {
       <slot name="filters" />
     </div>
     <p v-if="disconnected" class="exec-note">快照已冻结，等待采集恢复。</p>
-    <div v-if="!visible.length" class="panel exec-empty">没有匹配的 SQL</div>
-    <div v-else class="panel exec-panel">
+    <div v-if="!visible.length" class="exec-panel exec-empty">没有匹配的 SQL</div>
+    <div v-else class="exec-panel">
       <table class="exec-table">
         <thead>
           <tr>
@@ -254,14 +255,15 @@ function detailText(item) {
 </template>
 
 <style scoped>
-.exec-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}
+.exec-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:24px 0 16px;min-height:42px}
 .exec-search{display:flex;align-items:center;gap:10px;height:38px;background:#fff;border:1px solid #dae1eb;border-radius:8px;padding:0 11px;font-size:14px;color:#617186}
+.exec-search.end{margin-left:auto}
 .exec-search:focus-within{border-color:#92b6ff}
 .exec-search input{outline:0;width:180px;min-width:0;border:0;background:none}
 .exec-select{height:38px;background:#fff;border:1px solid #dae1eb;border-radius:8px;padding:0 11px;font-size:14px}
 .exec-select:hover{border-color:#92b6ff}
 .exec-note{margin:0 0 10px;color:#b42318;font-size:14px}
-.exec-panel{overflow:auto}
+.exec-panel{background:#fff;border:1px solid #e0e6ee;border-radius:13px;box-shadow:0 2px 4px rgb(32 53 85 / 4%);overflow:auto}
 .exec-table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
 .exec-table th,.exec-table td{padding:0 18px;height:65px;border-bottom:1px solid #e5eaf1}
 .exec-table th{background:#fafbfd;height:48px;color:#617186;font-weight:500;font-size:14px}
@@ -269,8 +271,9 @@ function detailText(item) {
 .exec-table tr:last-child td{border-bottom:0}
 .exec-table tr.clickable{cursor:pointer}
 .exec-table tr.clickable:hover,.exec-table tr.selected{background:#f5f9ff}
-.exec-sort{color:inherit;font-weight:500}
-.exec-duration{display:inline-flex;align-items:center;gap:6px}
+.exec-sort{color:inherit;font-weight:500;background:none;border:0;padding:0;cursor:pointer}
+.exec-sort:hover{color:#205ee5}
+.exec-duration{display:inline-flex;align-items:center;gap:6px;background:none;border:0;padding:0;cursor:pointer;color:inherit}
 .exec-duration strong.hot{color:#d46116}
 .exec-status{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--tone)}
 .exec-status:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
@@ -278,8 +281,8 @@ function detailText(item) {
 .exec-code :deep(b),pre :deep(b){color:#255fc9}
 .exec-code :deep(em),pre :deep(em){color:#bb5314;font-style:normal}
 .exec-template{font-family:Consolas,monospace;font-size:12px}
-.exec-copy{display:inline-flex;align-items:center;gap:6px;color:#19283b}
-.exec-copy:hover:not(:disabled){color:#205ee5}
+.exec-copy{display:inline-flex;align-items:center;gap:6px;color:#205ee5;background:none;border:0;padding:0;cursor:pointer}
+.exec-copy:hover:not(:disabled){color:#205ee5;text-decoration:underline}
 .exec-copy:disabled{color:#9aa8ba;cursor:default}
 .exec-copied{margin-left:8px;color:#098763;font-size:13px}
 .exec-detail td{background:#f6f9fe;padding:18px 35px 22px 52px;white-space:normal}
