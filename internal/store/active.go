@@ -87,10 +87,11 @@ func (s *Store) LoadActiveData(
 		        monotonic_ns,
 		        server_generation,
 		        source_json,
-		        attribution_json
+		        attribution_json,
+		        digest_json
 		 FROM batch_observations
 		 WHERE instance_id = ?
-		   AND (source_json IS NOT NULL OR attribution_json IS NOT NULL)
+		   AND (source_json IS NOT NULL OR attribution_json IS NOT NULL OR digest_json IS NOT NULL)
 		 ORDER BY collected_at DESC, sequence DESC, capture_generation DESC
 		 LIMIT ?`,
 		instanceID,
@@ -105,7 +106,7 @@ func (s *Store) LoadActiveData(
 	for rows.Next() {
 		var item ActiveBatchObservation
 		var collectedAtNS int64
-		var sourceJSON, attributionJSON sql.NullString
+		var sourceJSON, attributionJSON, digestJSON sql.NullString
 		if err := rows.Scan(
 			&item.CaptureGeneration,
 			&item.Sequence,
@@ -114,6 +115,7 @@ func (s *Store) LoadActiveData(
 			&item.ServerGeneration,
 			&sourceJSON,
 			&attributionJSON,
+			&digestJSON,
 		); err != nil {
 			return ActiveData{}, err
 		}
@@ -132,6 +134,9 @@ func (s *Store) LoadActiveData(
 				"decode active attribution observation: %w",
 				err,
 			)
+		}
+		if err := decodeObservationJSON(digestJSON, &decoded.Digest); err != nil {
+			return ActiveData{}, fmt.Errorf("decode active digest observation: %w", err)
 		}
 		item.Observations = decoded
 		observations = append(observations, item)

@@ -101,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events/{id}/sources", s.handleEventSources)
 	mux.HandleFunc("GET /api/events/{id}/window", s.handleEventWindow)
 	mux.HandleFunc("GET /api/instances/{id}/active", s.handleInstanceActive)
+	mux.HandleFunc("GET /api/instances/{id}/recent", s.handleInstanceRecent)
 	mux.HandleFunc("POST /api/agent/heartbeat", s.handleAgentHeartbeat)
 	mux.HandleFunc("GET /login", s.handleLoginPage)
 	mux.HandleFunc("GET /assets/", s.handleAsset)

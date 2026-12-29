@@ -53,6 +53,7 @@ const sourceCurrentQuery = `SELECT /*loadmon_source_collector*/
   e.EVENT_NAME,
   e.DIGEST,
   e.SQL_TEXT,
+  e.TIMER_WAIT,
   e.CURRENT_SCHEMA,
   e.NESTING_EVENT_ID,
   t.PROCESSLIST_ID,
@@ -68,6 +69,7 @@ const sourceHistoryQuery = `SELECT /*loadmon_source_collector*/
   e.EVENT_NAME,
   e.DIGEST,
   e.SQL_TEXT,
+  e.TIMER_WAIT,
   e.CURRENT_SCHEMA,
   e.NESTING_EVENT_ID,
   t.PROCESSLIST_ID,
@@ -83,6 +85,7 @@ const sourceHistoryLongQuery = `SELECT /*loadmon_source_collector*/
   e.EVENT_NAME,
   e.DIGEST,
   e.SQL_TEXT,
+  e.TIMER_WAIT,
   e.CURRENT_SCHEMA,
   e.NESTING_EVENT_ID,
   t.PROCESSLIST_ID,
@@ -90,6 +93,11 @@ const sourceHistoryLongQuery = `SELECT /*loadmon_source_collector*/
   (t.PROCESSLIST_ID = CONNECTION_ID()) AS IS_COLLECTOR
 FROM performance_schema.events_statements_history_long e
 LEFT JOIN performance_schema.threads t ON t.THREAD_ID = e.THREAD_ID`
+
+const sourceDigestTextQuery = `SELECT /*loadmon_source_collector*/
+  DIGEST, DIGEST_TEXT
+FROM performance_schema.events_statements_summary_by_digest
+WHERE DIGEST IS NOT NULL`
 
 var sourceCollectorQueryFingerprints = buildSourceCollectorQueryFingerprints(
 	sourceMetadataQuery,
@@ -99,6 +107,7 @@ var sourceCollectorQueryFingerprints = buildSourceCollectorQueryFingerprints(
 	sourceCurrentQuery,
 	sourceHistoryQuery,
 	sourceHistoryLongQuery,
+	sourceDigestTextQuery,
 )
 
 type SourceReader struct {
@@ -178,6 +187,7 @@ func (r *SourceReader) ReadSource(
 
 	metadata := r.readSourceMetadata(ctx)
 	sourceApplyMetadata(&snapshot, metadata)
+	digestTexts := r.readSourceDigestTexts(ctx, &snapshot)
 
 	consumers, consumersOK, err := r.readSourceConsumers(ctx)
 	if err != nil {
@@ -201,6 +211,7 @@ func (r *SourceReader) ReadSource(
 		targetDatabase,
 		metadata,
 		consumers,
+		digestTexts,
 		&snapshot,
 	); err != nil {
 		return model.SourceSnapshot{}, err
@@ -212,6 +223,7 @@ func (r *SourceReader) ReadSource(
 		targetDatabase,
 		metadata,
 		consumers,
+		digestTexts,
 		&snapshot,
 	); err != nil {
 		return model.SourceSnapshot{}, err
@@ -223,12 +235,69 @@ func (r *SourceReader) ReadSource(
 		targetDatabase,
 		metadata,
 		consumers,
+		digestTexts,
 		&snapshot,
 	); err != nil {
 		return model.SourceSnapshot{}, err
 	}
 	sortSourceObservations(snapshot.Observations)
 	return snapshot, nil
+}
+
+type sourceDigestText struct {
+	Template *string
+	Status   model.DigestTemplateStatus
+}
+
+func (r *SourceReader) readSourceDigestTexts(ctx context.Context, snapshot *model.SourceSnapshot) map[string]sourceDigestText {
+	rows, err := r.db.QueryContext(ctx, sourceDigestTextQuery)
+	if err != nil {
+		_, fatal := classifyOptionalError(err)
+		if fatal != nil {
+			return map[string]sourceDigestText{}
+		}
+		snapshot.Complete = false
+		return map[string]sourceDigestText{}
+	}
+	defer rows.Close()
+	output := make(map[string]sourceDigestText)
+	for rows.Next() {
+		var rawDigest string
+		var rawText sql.NullString
+		if err := rows.Scan(&rawDigest, &rawText); err != nil {
+			continue
+		}
+		digest, ok := privacy.NormalizeMySQLDigest(rawDigest)
+		if !ok {
+			continue
+		}
+		if !rawText.Valid || rawText.String == "" {
+			output[digest] = sourceDigestText{Status: model.DigestTemplateMissing}
+			continue
+		}
+		sanitized, status := privacy.SanitizeDigestText(rawText.String, 1024)
+		entry := sourceDigestText{Status: status}
+		if status == model.DigestTemplateAvailable {
+			text := sanitized
+			entry.Template = &text
+		}
+		if existing, found := output[digest]; found && (existing.Status != entry.Status || !sameSourceString(existing.Template, entry.Template)) {
+			output[digest] = sourceDigestText{Status: model.DigestTemplateUnsafe}
+			continue
+		}
+		output[digest] = entry
+	}
+	if rows.Err() != nil {
+		snapshot.Complete = false
+	}
+	return output
+}
+
+func sameSourceString(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return *left == *right
 }
 
 type sourceMetadata struct {
@@ -553,6 +622,7 @@ func (r *SourceReader) readSourceTable(
 	targetDatabase string,
 	metadata sourceMetadata,
 	consumers map[string]bool,
+	digestTexts map[string]sourceDigestText,
 	snapshot *model.SourceSnapshot,
 ) error {
 	if origin == model.SourceOriginHistory &&
@@ -615,6 +685,7 @@ func (r *SourceReader) readSourceTable(
 			eventName     sql.NullString
 			digest        sql.NullString
 			sqlText       sql.NullString
+			timerWaitPS   sql.NullInt64
 			currentSchema sql.NullString
 			nestingID     sql.NullInt64
 			processListID sql.NullInt64
@@ -628,6 +699,7 @@ func (r *SourceReader) readSourceTable(
 			&eventName,
 			&digest,
 			&sqlText,
+			&timerWaitPS,
 			&currentSchema,
 			&nestingID,
 			&processListID,
@@ -709,6 +781,23 @@ func (r *SourceReader) readSourceTable(
 		if endEventID.Valid && endEventID.Int64 > 0 {
 			value := uint64(endEventID.Int64)
 			observation.EndEventID = &value
+		}
+		if timerWaitPS.Valid && timerWaitPS.Int64 >= 0 {
+			value := timerWaitPS.Int64 / 1000
+			observation.ElapsedNS = &value
+		}
+		if normalized, ok := privacy.NormalizeMySQLDigest(digest.String); ok {
+			if entry, found := digestTexts[normalized]; found {
+				observation.DigestStatus = entry.Status
+				if entry.Template != nil {
+					text := *entry.Template
+					observation.DigestText = &text
+				}
+			} else {
+				observation.DigestStatus = model.DigestTemplateMissing
+			}
+		} else {
+			observation.DigestStatus = model.DigestTemplateMissing
 		}
 		if !sqlText.Valid || strings.TrimSpace(sqlText.String) == "" {
 			observation.Source = model.SourceIdentity{

@@ -170,6 +170,9 @@ func validStatementActivities(
 		if !privacy.ValidTemplate(statement.TemplateID) {
 			return false
 		}
+		if statement.ElapsedNS != nil && *statement.ElapsedNS < 0 {
+			return false
+		}
 	}
 	return true
 }

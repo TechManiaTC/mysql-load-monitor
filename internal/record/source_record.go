@@ -104,11 +104,32 @@ func sourceObservationKeyFor(
 		!privacy.ValidSourceIdentity(observation.Source) {
 		return sourceObservationKey{}, false
 	}
+	if observation.ElapsedNS != nil && *observation.ElapsedNS < 0 {
+		return sourceObservationKey{}, false
+	}
+	if !validSourceDigestText(observation) {
+		return sourceObservationKey{}, false
+	}
 	return sourceObservationKey{
 		origin:   observation.Origin,
 		threadID: observation.ThreadID,
 		eventID:  observation.EventID,
 	}, true
+}
+
+func validSourceDigestText(observation model.SourceObservation) bool {
+	switch observation.DigestStatus {
+	case model.DigestTemplateAvailable:
+		if observation.DigestText == nil {
+			return false
+		}
+		sanitized, status := privacy.SanitizeDigestText(*observation.DigestText, 1024)
+		return status == model.DigestTemplateAvailable && sanitized == *observation.DigestText
+	case model.DigestTemplateMissing, model.DigestTemplateUnsafe, model.DigestTemplateTruncated, "":
+		return observation.DigestText == nil || observation.DigestStatus != ""
+	default:
+		return false
+	}
 }
 
 func validSourceScope(value model.SourceScope) bool {

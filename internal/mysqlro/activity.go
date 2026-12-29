@@ -82,6 +82,7 @@ func readActivityStatements(
 			eventName     sql.NullString
 			digest        sql.NullString
 			lockTimePS    sql.NullInt64
+			timerWaitPS   sql.NullInt64
 			nestingID     sql.NullInt64
 			nestingType   sql.NullString
 		)
@@ -97,6 +98,7 @@ func readActivityStatements(
 			&eventName,
 			&digest,
 			&lockTimePS,
+			&timerWaitPS,
 			&nestingID,
 			&nestingType,
 		); err != nil {
@@ -139,6 +141,10 @@ func readActivityStatements(
 			if lockTimePS.Valid && lockTimePS.Int64 > 0 {
 				value := uint64(lockTimePS.Int64) / 1000
 				statement.LockWaitNS = &value
+			}
+			if timerWaitPS.Valid && timerWaitPS.Int64 >= 0 {
+				value := timerWaitPS.Int64 / 1000
+				statement.ElapsedNS = &value
 			}
 			if sourceOrder.Valid && sourceOrder.Int64 > 0 {
 				if statement.EndEventID == nil {

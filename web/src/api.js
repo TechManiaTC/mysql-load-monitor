@@ -94,3 +94,7 @@ export function getEventSources(eventId, params = {}) {
 export function getInstanceActive(instanceId) {
   return request(`/api/instances/${encodeURIComponent(instanceId)}/active`);
 }
+
+export function getInstanceRecent(instanceId) {
+  return request(`/api/instances/${encodeURIComponent(instanceId)}/recent`);
+}

@@ -1,9 +1,10 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Activity,
   CheckCircle2,
   CircleAlert,
+  ChevronLeft,
   Clock3,
   Cpu,
   Database,
@@ -11,16 +12,25 @@ import {
   History,
   LayoutGrid,
   LogOut,
+  Pause,
+  Play,
   RefreshCw,
+  Rewind,
   Search,
   ServerOff,
   ShieldCheck,
   UserRound,
   X,
 } from "@lucide/vue";
-import ActiveStatementsPanel from "../components/ActiveStatementsPanel.vue";
 import ApplicationPoolPanel from "../components/ApplicationPoolPanel.vue";
-import { getInstanceActive, getOverview, getSession, logout } from "../api";
+import ExecutionList from "../components/ExecutionList.vue";
+import {
+  getInstanceActive,
+  getInstanceRecent,
+  getOverview,
+  getSession,
+  logout,
+} from "../api";
 import {
   buildNavigationUrl,
   changeNavigationInstance,
@@ -84,6 +94,19 @@ const activeInstance = ref(null);
 const activeDocument = ref(null);
 const activeLoading = ref(false);
 const activeError = ref("");
+const detailOpen = ref(false);
+const detailMode = ref("live");
+const recentDocument = ref(null);
+const recentLoading = ref(false);
+const recentError = ref("");
+const refreshInterval = ref(5);
+const paused = ref(false);
+const homeScroll = ref(0);
+let overviewTimer = null;
+let activeTimer = null;
+let overviewInFlight = false;
+let activeInFlight = false;
+let requestSeq = 0;
 
 const instances = computed(() => overview.value?.instances ?? []);
 const visibleInstances = computed(() =>
@@ -166,6 +189,17 @@ const selectedEventHref = computed(() => {
   return buildNavigationUrl({
     ...overviewNavigationContext(),
     view: "diagnosis",
+    event: selectedEvent.value.hrefId,
+    instance: selectedInstanceId.value || "",
+  });
+});
+const selectedReplayHref = computed(() => {
+  if (!selectedEvent.value?.hrefId || selectedEvent.value.kind === "unconfirmed") {
+    return "";
+  }
+  return buildNavigationUrl({
+    ...overviewNavigationContext(),
+    view: "replay",
     event: selectedEvent.value.hrefId,
     instance: selectedInstanceId.value || "",
   });
@@ -446,6 +480,18 @@ function ensureSelection() {
   if (!overview.value) {
     return;
   }
+  if (!detailOpen.value) {
+    if (
+      selectedInstanceId.value &&
+      !visibleInstances.value.some(
+        (instance) => instance.instance_id === selectedInstanceId.value,
+      )
+    ) {
+      selectedInstanceId.value = "";
+    }
+    syncOverviewURL();
+    return;
+  }
   selectedInstanceId.value =
     resolveSelection(visibleInstances.value, selectedInstanceId.value) || "";
   syncOverviewURL();
@@ -538,6 +584,30 @@ function formatRate(value) {
     return "未知";
   }
   return `${formatNumber(value, 2)} 次/秒`;
+}
+
+function formatCardRate(value) {
+  if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+  return formatNumber(value, 0);
+}
+function clockOnly(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toTimeString().slice(0, 8);
+}
+function cardStatus(instance) {
+  if (instance.status === "abnormal") return { label: "高负载", color: "#d46116" };
+  if (instance.status === "offline" || instance.status === "stale") return { label: instance.status === "stale" ? "旧数据" : "离线", color: "#8492a4" };
+  if (instance.status === "recovered") return { label: "最近恢复", color: "#205ee5" };
+  if (instance.status === "never_sampled") return { label: "未采样", color: "#8492a4" };
+  if (instance.status === "normal") return { label: "正常", color: "#098763" };
+  return { label: statusLabel(instance.status), color: "#617186" };
+}
+function cpuMissingReason(instance) {
+  const missing = latestCPU(instance)?.missing || [];
+  if (missing.length) return missing.join("、");
+  if (instance.status === "offline" || instance.status === "stale") return "实例离线或数据过期";
+  return "CPU 不可用";
 }
 
 function ioObservationLabel(value) {
@@ -860,6 +930,8 @@ function returnToLogin() {
 }
 
 async function loadOverview() {
+  if (overviewInFlight) return;
+  overviewInFlight = true;
   loading.value = true;
   loadError.value = "";
   try {
@@ -875,8 +947,9 @@ async function loadOverview() {
       returnToLogin();
       return;
     }
-    loadError.value = "无法读取观测状态，请重试";
+    if (!overview.value) loadError.value = "无法读取观测状态，请重试";
   } finally {
+    overviewInFlight = false;
     loading.value = false;
   }
 }
@@ -902,12 +975,15 @@ async function loadActiveStatements() {
   if (!activeInstance.value?.instance_id) {
     return;
   }
+  if (activeInFlight) return;
+  activeInFlight = true;
+  const seq = ++requestSeq;
   const requestedInstanceId = activeInstance.value.instance_id;
   activeLoading.value = true;
   activeError.value = "";
   try {
     const document = await getInstanceActive(requestedInstanceId);
-    if (activeInstance.value?.instance_id === requestedInstanceId) {
+    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
       activeDocument.value = document;
     }
   } catch (error) {
@@ -915,16 +991,41 @@ async function loadActiveStatements() {
       returnToLogin();
       return;
     }
-    if (activeInstance.value?.instance_id === requestedInstanceId) {
+    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
       activeError.value =
         error.status === 404
           ? "实例不存在或当前不可读取"
           : "无法读取活跃语句，请重试";
     }
   } finally {
-    if (activeInstance.value?.instance_id === requestedInstanceId) {
+    activeInFlight = false;
+    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
       activeLoading.value = false;
     }
+  }
+}
+
+async function loadRecentStatements() {
+  if (!activeInstance.value?.instance_id || recentLoading.value) return;
+  const requestedInstanceId = activeInstance.value.instance_id;
+  const seq = ++requestSeq;
+  recentLoading.value = true;
+  recentError.value = "";
+  try {
+    const document = await getInstanceRecent(requestedInstanceId);
+    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+      recentDocument.value = document;
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      returnToLogin();
+      return;
+    }
+    if (seq === requestSeq && activeInstance.value?.instance_id === requestedInstanceId) {
+      recentError.value = error.status === 404 ? "实例不存在或当前不可读取" : "无法读取最近执行，请重试";
+    }
+  } finally {
+    if (seq === requestSeq) recentLoading.value = false;
   }
 }
 
@@ -934,6 +1035,79 @@ function openActiveStatements(instance) {
   activeDocument.value = null;
   activeError.value = "";
   void loadActiveStatements();
+}
+
+function enterInstance(instance) {
+  homeScroll.value = window.scrollY || 0;
+  detailOpen.value = true;
+  detailMode.value = "live";
+  refreshInterval.value = 3;
+  paused.value = false;
+  selectInstance(instance);
+  activeInstance.value = instance;
+  activeDocument.value = null;
+  recentDocument.value = null;
+  activeError.value = "";
+  recentError.value = "";
+  stopPolling();
+  void loadActiveStatements();
+  startPolling();
+  window.scrollTo(0, 0);
+}
+
+function backToOverview() {
+  detailOpen.value = false;
+  closeActiveStatements();
+  recentDocument.value = null;
+  refreshInterval.value = 5;
+  stopPolling();
+  void loadOverview();
+  startPolling();
+  void nextTick(() => window.scrollTo(0, homeScroll.value || 0));
+}
+
+function switchDetailMode(mode) {
+  detailMode.value = mode;
+  refreshInterval.value = mode === "recent" ? 5 : 3;
+  stopPolling();
+  if (mode === "recent") void loadRecentStatements();
+  else void loadActiveStatements();
+  startPolling();
+}
+
+function togglePaused() {
+  paused.value = !paused.value;
+  if (!paused.value) void refreshCurrent();
+}
+
+async function refreshCurrent() {
+  if (detailOpen.value) {
+    if (detailMode.value === "recent") await loadRecentStatements();
+    else await loadActiveStatements();
+  } else {
+    await loadOverview();
+  }
+}
+
+function stopPolling() {
+  if (overviewTimer) clearInterval(overviewTimer);
+  if (activeTimer) clearInterval(activeTimer);
+  overviewTimer = null;
+  activeTimer = null;
+}
+
+function startPolling() {
+  stopPolling();
+  const tick = () => {
+    if (paused.value || document.hidden) return;
+    void refreshCurrent();
+  };
+  if (detailOpen.value) activeTimer = setInterval(tick, Math.max(1, refreshInterval.value) * 1000);
+  else overviewTimer = setInterval(tick, Math.max(1, refreshInterval.value) * 1000);
+}
+
+function onVisibilityChange() {
+  if (!document.hidden && !paused.value) void refreshCurrent();
 }
 
 function clearFilters() {
@@ -949,7 +1123,7 @@ function selectInstance(instance) {
   navigationContext.value = next;
   selectedInstanceId.value = next.instance || "";
   syncOverviewURL();
-  if (window.innerWidth <= 980) {
+  if (!detailOpen.value && window.innerWidth <= 980) {
     void nextTick(() => {
       detailPanel.value?.scrollIntoView({
         behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -961,7 +1135,22 @@ function selectInstance(instance) {
   }
 }
 
-onMounted(loadOverview);
+onMounted(async () => {
+  await loadOverview();
+  if (navigationContext.value.instance && selectedInstance.value) {
+    detailOpen.value = true;
+    detailMode.value = "live";
+    refreshInterval.value = 3;
+    activeInstance.value = selectedInstance.value;
+    void loadActiveStatements();
+  }
+  startPolling();
+  document.addEventListener("visibilitychange", onVisibilityChange);
+});
+onBeforeUnmount(() => {
+  stopPolling();
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+});
 </script>
 
 <template>
@@ -982,6 +1171,30 @@ onMounted(loadOverview);
           <span class="nav-item is-active" aria-current="page">
             <LayoutGrid :size="16" aria-hidden="true" />
             实例总览
+          </span>
+          <a
+            v-if="selectedEventHref"
+            class="nav-item nav-link"
+            :href="selectedEventHref"
+          >
+            <Activity :size="16" aria-hidden="true" />
+            异常诊断
+          </a>
+          <span v-else class="nav-item" aria-disabled="true">
+            <Activity :size="16" aria-hidden="true" />
+            异常诊断
+          </span>
+          <a
+            v-if="selectedReplayHref"
+            class="nav-item nav-link"
+            :href="selectedReplayHref"
+          >
+            <Rewind :size="16" aria-hidden="true" />
+            现场回放
+          </a>
+          <span v-else class="nav-item" aria-disabled="true">
+            <Rewind :size="16" aria-hidden="true" />
+            现场回放
           </span>
         </nav>
 
@@ -1008,35 +1221,29 @@ onMounted(loadOverview);
     </header>
 
     <main class="overview-page patrol-page">
+      <button v-if="detailOpen" type="button" class="back-link" @click="backToOverview">
+        <ChevronLeft :size="17" aria-hidden="true" />实例总览
+      </button>
       <header class="page-heading patrol-heading">
-        <div>
-          <p class="section-label">
-            <Activity :size="14" aria-hidden="true" />
-            值班巡检
-          </p>
-          <h1>实例总览</h1>
-          <p class="patrol-subtitle">
-            最近 15 分钟 CPU、目标库可见工作率与活跃状态
-          </p>
+        <div class="page-title-row">
+          <h1>{{ detailOpen ? (selectedInstance?.alias || "实例详情") : "实例总览" }}</h1>
+          <span v-if="detailOpen && selectedInstance" class="card-status" :style="{ '--tone': cardStatus(selectedInstance).color }">
+            {{ cardStatus(selectedInstance).label }}
+          </span>
         </div>
         <div class="heading-actions">
-          <p class="page-timestamp">
-            <Clock3 :size="15" aria-hidden="true" />
-            最近读取
-            <time>{{ generatedAt }}</time>
-          </p>
-          <button
-            class="secondary-button"
-            type="button"
-            :disabled="loading"
-            @click="loadOverview"
-          >
-            <RefreshCw
-              :class="{ spin: loading }"
-              :size="15"
-              aria-hidden="true"
-            />
-            刷新
+          <time class="page-clock">{{ detailOpen ? clockOnly(detailMode === 'recent' ? recentDocument?.generated_at : activeDocument?.generated_at) : clockOnly(overview?.generated_at) }}</time>
+          <select v-model.number="refreshInterval" class="refresh-select" aria-label="刷新间隔" @change="startPolling">
+            <option :value="3">3 秒</option>
+            <option :value="5">5 秒</option>
+            <option :value="10">10 秒</option>
+            <option :value="30">30 秒</option>
+          </select>
+          <button class="control-button" type="button" :aria-label="paused ? '继续' : '暂停'" :title="paused ? '继续' : '暂停'" @click="togglePaused">
+            <Play v-if="paused" :size="16" aria-hidden="true" /><Pause v-else :size="16" aria-hidden="true" />{{ paused ? "继续" : "暂停" }}
+          </button>
+          <button class="control-button icon-only" type="button" aria-label="刷新" title="刷新" :disabled="loading || activeLoading || recentLoading" @click="refreshCurrent">
+            <RefreshCw :class="{ spin: loading || activeLoading || recentLoading }" :size="17" aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -1063,783 +1270,144 @@ onMounted(loadOverview);
       </section>
 
       <template v-else>
-        <section class="patrol-toolbar" aria-label="实例筛选">
-          <label class="patrol-search">
-            <Search :size="17" aria-hidden="true" />
-            <input
-              v-model="query"
-              type="search"
-              aria-label="搜索学校别名或实例编号"
-              placeholder="搜索学校别名或实例编号"
-              autocomplete="off"
-            />
-            <button
-              v-if="query"
-              class="search-clear"
-              type="button"
-              aria-label="清空搜索"
-              title="清空搜索"
-              @click="query = ''"
-            >
-              <X :size="15" aria-hidden="true" />
-            </button>
-          </label>
-
-          <div class="patrol-filters" role="group" aria-label="实例状态">
-            <button
-              v-for="filter in STATUS_FILTERS"
-              :key="filter.key"
-              class="patrol-filter"
-              :class="{ 'is-active': statusFilter === filter.key }"
-              type="button"
-              :aria-pressed="statusFilter === filter.key"
-              @click="statusFilter = filter.key"
-            >
-              <i
-                v-if="filter.key !== 'all'"
-                :class="`status-dot status-dot-${filter.key}`"
-                aria-hidden="true"
-              ></i>
-              <span>{{ filter.label }}</span>
-              <strong>{{ filterCounts[filter.key] }}</strong>
-            </button>
+        <template v-if="!detailOpen">
+          <div class="home-bar">
+            <div class="home-tabs" role="group" aria-label="实例状态">
+              <button
+                v-for="filter in STATUS_FILTERS"
+                :key="filter.key"
+                type="button"
+                :class="{ on: statusFilter === filter.key }"
+                :aria-pressed="statusFilter === filter.key"
+                @click="statusFilter = filter.key"
+              >
+                {{ filter.key === 'all' ? '全部实例' : filter.label }}<span v-if="filter.key === 'all'" class="tab-count">{{ filterCounts[filter.key] }}</span>
+              </button>
+            </div>
+            <label class="home-search">
+              <Search :size="17" aria-hidden="true" />
+              <input v-model="query" type="search" placeholder="搜索实例" aria-label="搜索实例名称或编号" />
+            </label>
           </div>
-        </section>
-
-        <div class="patrol-layout">
-          <section class="fleet-surface" aria-labelledby="fleet-title">
-            <header class="surface-header">
-              <div>
-                <p class="section-label">FLEET</p>
-                <h2 id="fleet-title">实例矩阵</h2>
-              </div>
-              <div class="surface-totals" aria-label="当前统计">
-                <span><strong>{{ instanceCount }}</strong> 实例</span>
-                <span class="total-abnormal">
-                  <strong>{{ summaryAbnormal }}</strong> 异常
-                </span>
-                <span><strong>{{ summaryOffline }}</strong> 失联/旧数据</span>
-                <span><strong>{{ activeEventCount }}</strong> 活跃事件</span>
-              </div>
-            </header>
-
-            <div v-if="instances.length === 0" class="empty-fleet">
-              <span class="empty-glyph" aria-hidden="true">
-                <ServerOff :size="28" :stroke-width="1.75" />
-              </span>
-              <h2>暂无实例</h2>
-              <p>等待采集端首次上报。</p>
-              <div class="signal-baseline" aria-hidden="true">
-                <span></span>
-              </div>
-            </div>
-
-            <div v-else-if="visibleInstances.length === 0" class="empty-fleet">
-              <span class="empty-glyph" aria-hidden="true">
-                <Search :size="26" :stroke-width="1.75" />
-              </span>
-              <h2>无匹配实例</h2>
-              <p>当前搜索和状态筛选下没有实例。</p>
-              <button
-                class="secondary-button"
-                type="button"
-                @click="clearFilters"
-              >
-                清除筛选
-              </button>
-            </div>
-
-            <div
-              v-else
-              class="instance-matrix"
-              role="list"
-              aria-label="已注册实例"
+          <div v-if="instances.length === 0" class="panel empty-panel">暂无实例</div>
+          <div v-else-if="visibleInstances.length === 0" class="panel empty-panel">没有匹配的实例</div>
+          <div v-else class="instance-grid" aria-label="已注册实例">
+            <article
+              v-for="instance in visibleInstances"
+              :key="instance.instance_id"
+              class="instance-card"
+              tabindex="0"
+              role="link"
+              :aria-label="`查看 ${instance.alias} 的 SQL`"
+              @click="enterInstance(instance)"
+              @keydown.enter="enterInstance(instance)"
             >
-              <button
-                v-for="instance in visibleInstances"
-                :key="instance.instance_id"
-                class="matrix-cell"
-                :class="[
-                  `status-${instance.status}`,
-                  {
-                    'is-selected':
-                      selectedInstanceId === instance.instance_id,
-                  },
-                ]"
-                type="button"
-                role="listitem"
-                :aria-pressed="
-                  selectedInstanceId === instance.instance_id
-                "
-                :aria-label="`${instance.alias}，编号 ${instance.instance_number}，${statusLabel(instance.status)}`"
-                @click="selectInstance(instance)"
-              >
-                <span class="cell-heading">
-                  <span class="cell-title">
-                    <strong>{{ instance.alias }}</strong>
-                    <span>编号 {{ instance.instance_number }}</span>
-                  </span>
-                  <span
-                    class="status-badge"
-                    :class="`status-badge-${instance.status}`"
-                  >
-                    <component
-                      :is="statusIcon(instance.status)"
-                      :size="13"
-                      aria-hidden="true"
-                    />
-                    {{ statusLabel(instance.status) }}
-                  </span>
-                </span>
-
-                <span class="cell-reason">
-                  {{ statusReasonText(instance) }}
-                </span>
-
-                <span class="cell-fields">
-                  <span>
-                    目标库
-                    <strong>{{ instance.target_database || "—" }}</strong>
-                  </span>
-                  <span v-if="gapCount(instance) > 0" class="cell-gap">
-                    <CircleAlert :size="12" aria-hidden="true" />
-                    缺口 {{ gapCount(instance) }}
-                  </span>
-                  <span v-else>无采样缺口</span>
-                </span>
-
-                <span class="cell-trend">
-                  <span
-                    class="cell-spark"
-                    :class="`spark-status-${instance.status}`"
-                  >
-                    <svg
-                      v-if="cpuSparkPlot(instance, 112, 30, 3).hasData"
-                      viewBox="0 0 112 30"
-                      preserveAspectRatio="none"
-                      aria-hidden="true"
-                    >
-                      <g
-                        v-for="(segment, segmentIndex) in cpuSparkPlot(instance, 112, 30, 3).segments"
-                        :key="segmentIndex"
-                      >
-                        <polyline
-                          v-if="segment.dots.length > 1"
-                          :points="segment.points"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.8"
-                          stroke-linejoin="round"
-                          vector-effect="non-scaling-stroke"
-                        />
-                        <circle
-                          v-for="(dot, dotIndex) in segment.dots"
-                          :key="dotIndex"
-                          :cx="dot.x"
-                          :cy="dot.y"
-                          r="1.5"
-                          fill="currentColor"
-                        />
-                      </g>
-                    </svg>
-                    <span v-else>暂无 CPU 趋势</span>
-                  </span>
-                  <span class="cell-metric">
-                    <strong>
-                      {{ formatPercent(latestCPU(instance)?.mysql_utilization) }}
-                    </strong>
-                    <span>
-                      {{ formatCores(latestCPU(instance)?.mysql_cores) }}
-                    </span>
-                  </span>
-                </span>
-
-                <span class="cell-foot">
-                  <span>最后采集 {{ formatShortTime(instance.last_collected_at) }}</span>
-                  <span>
-                    {{ samplingStatusLabel(instance.sampling_quality?.status) }}
-                  </span>
-                </span>
-              </button>
-            </div>
-          </section>
-
-          <aside
-            ref="detailPanel"
-            class="status-panel instance-detail"
-            aria-labelledby="instance-detail-title"
-          >
-            <div v-if="!selectedInstance" class="detail-empty">
-              <ServerOff :size="25" aria-hidden="true" />
-              <h2>无匹配实例</h2>
-              <p>当前搜索和状态筛选下没有可显示的实例。</p>
-            </div>
-
-            <template v-else>
-              <header class="detail-header">
-                <div>
-                  <p class="section-label">
-                    <Database :size="14" aria-hidden="true" />
-                    实例详情
-                  </p>
-                  <div class="detail-title-line">
-                    <h2 id="instance-detail-title">
-                      {{ selectedInstance.alias }}
-                    </h2>
-                    <span
-                      class="status-badge"
-                      :class="`status-badge-${selectedInstance.status}`"
-                    >
-                      <component
-                        :is="statusIcon(selectedInstance.status)"
-                        :size="13"
-                        aria-hidden="true"
-                      />
-                      {{ statusLabel(selectedInstance.status) }}
-                    </span>
-                  </div>
-                  <p class="detail-meta">
-                    编号 {{ selectedInstance.instance_number }} · 目标库
-                    <code>{{ selectedInstance.target_database || "—" }}</code>
-                  </p>
-                  <p class="detail-reason">
-                    {{ statusReasonText(selectedInstance) }}
-                  </p>
-                </div>
-              </header>
-
-              <div class="detail-body">
-                <section class="detail-section">
-                  <header class="detail-section-heading">
-                    <h3>采集与质量</h3>
-                    <span
-                      class="sampling-badge"
-                      :class="`sampling-${selectedInstance.sampling_quality?.status}`"
-                    >
-                      {{
-                        samplingStatusLabel(
-                          selectedInstance.sampling_quality?.status,
-                        )
-                      }}
-                    </span>
-                  </header>
-                  <dl class="detail-times">
-                    <div>
-                      <dt>最后采集</dt>
-                      <dd>
-                        <time
-                          v-if="selectedInstance.last_collected_at"
-                          :datetime="selectedInstance.last_collected_at"
-                        >
-                          {{ formatDateTime(selectedInstance.last_collected_at) }}
-                        </time>
-                        <span v-else>尚未上报</span>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>最后接收</dt>
-                      <dd>
-                        <time
-                          v-if="selectedInstance.last_received_at"
-                          :datetime="selectedInstance.last_received_at"
-                        >
-                          {{ formatDateTime(selectedInstance.last_received_at) }}
-                        </time>
-                        <span v-else>尚未上报</span>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>最后安全观察</dt>
-                      <dd>
-                        <time
-                          v-if="selectedInstance.last_observation_at"
-                          :datetime="selectedInstance.last_observation_at"
-                        >
-                          {{
-                            formatDateTime(
-                              selectedInstance.last_observation_at,
-                            )
-                          }}
-                        </time>
-                        <span v-else>尚无安全观察</span>
-                      </dd>
-                    </div>
-                  </dl>
-                  <p class="quality-line">
-                    采样质量：{{ samplingFlagsText(selectedInstance) }}
-                  </p>
-                  <div
-                    class="gap-summary"
-                    :class="{ 'has-gap': gapCount(selectedInstance) > 0 }"
-                  >
-                    <strong v-if="gapCount(selectedInstance) > 0">
-                      最近 15 分钟 {{ gapCount(selectedInstance) }} 次缺口
-                    </strong>
-                    <strong v-else>最近 15 分钟无采样缺口</strong>
-                    <p v-if="lastGap(selectedInstance)">
-                      最近缺口
-                      {{ formatDateTime(lastGap(selectedInstance).to) }}
-                      · {{ lastGapReasonText(selectedInstance) }}
-                    </p>
-                  </div>
-                </section>
-
-                <section class="detail-section">
-                  <header class="detail-section-heading">
-                    <h3>最近 15 分钟趋势</h3>
-                    <span>Server 已计算</span>
-                  </header>
-
-                  <dl class="cpu-summary">
-                    <div>
-                      <dt>CPU 使用率</dt>
-                      <dd>
-                        {{
-                          formatPercent(
-                            latestCPU(selectedInstance)?.mysql_utilization,
-                          )
-                        }}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>mysqld 实际核数</dt>
-                      <dd>
-                        {{
-                          formatCores(
-                            latestCPU(selectedInstance)?.mysql_cores,
-                          )
-                        }}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>可用容量</dt>
-                      <dd>
-                        {{
-                          formatCores(
-                            latestCPU(selectedInstance)?.effective_cores,
-                          )
-                        }}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>逻辑核数</dt>
-                      <dd>
-                        {{
-                          formatInteger(
-                            latestCPU(selectedInstance)?.logical_cpus,
-                          )
-                        }}
-                      </dd>
-                    </div>
-                  </dl>
-
-                  <div
-                    class="trend-chart"
-                    :class="`spark-status-${selectedInstance.status}`"
-                  >
-                    <svg
-                      v-if="cpuPlot(selectedInstance, 320, 104, 12).hasData"
-                      viewBox="0 0 320 104"
-                      preserveAspectRatio="none"
-                      role="img"
-                      aria-label="最近 15 分钟 CPU 使用率趋势"
-                    >
-                      <line
-                        v-for="lineY in [12, 39, 65, 92]"
-                        :key="lineY"
-                        x1="12"
-                        :y1="lineY"
-                        x2="308"
-                        :y2="lineY"
-                        class="chart-grid-line"
-                      />
-                      <g
-                        v-for="(segment, segmentIndex) in cpuPlot(selectedInstance, 320, 104, 12).segments"
-                        :key="segmentIndex"
-                      >
-                        <polyline
-                          v-if="segment.dots.length > 1"
-                          :points="segment.points"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="2"
-                          stroke-linejoin="round"
-                          stroke-linecap="round"
-                          vector-effect="non-scaling-stroke"
-                        />
-                        <circle
-                          v-for="(dot, dotIndex) in segment.dots"
-                          :key="dotIndex"
-                          :cx="dot.x"
-                          :cy="dot.y"
-                          r="2.2"
-                          fill="currentColor"
-                        />
-                      </g>
-                    </svg>
-                    <div v-else class="trend-empty">
-                      样本不足，暂无可计算的 CPU 区间
-                    </div>
-                  </div>
-                  <p class="trend-note">
-                    CPU 样本
-                    {{ selectedInstance.trend?.cpu?.length || 0 }} 个 · 容量
-                    {{
-                      latestCPU(selectedInstance)?.capacity_trusted
-                        ? "可信"
-                        : "未知"
-                    }}
-                  </p>
-
-                  <div class="secondary-trends">
-                    <article>
-                      <header>
-                        <span>目标库可见完成率</span>
-                        <strong>
-                          {{
-                            formatRate(
-                              latestWorkload(selectedInstance)
-                                ?.completions_per_second,
-                            )
-                          }}
-                        </strong>
-                      </header>
-                      <div class="mini-trend">
-                        <svg
-                          v-if="
-                            workloadPlot(selectedInstance, 120, 32, 3)
-                              .hasData
-                          "
-                          viewBox="0 0 120 32"
-                          preserveAspectRatio="none"
-                          aria-hidden="true"
-                        >
-                          <g
-                            v-for="(segment, segmentIndex) in workloadPlot(selectedInstance, 120, 32, 3).segments"
-                            :key="segmentIndex"
-                          >
-                            <polyline
-                              v-if="segment.dots.length > 1"
-                              :points="segment.points"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.7"
-                              vector-effect="non-scaling-stroke"
-                            />
-                            <circle
-                              v-for="(dot, dotIndex) in segment.dots"
-                              :key="dotIndex"
-                              :cx="dot.x"
-                              :cy="dot.y"
-                              r="1.4"
-                              fill="currentColor"
-                            />
-                          </g>
-                        </svg>
-                        <span v-else>暂无目标库摘要趋势</span>
-                      </div>
-                    </article>
-
-                    <article>
-                      <header>
-                        <span>活跃线程 / 行锁等待</span>
-                        <strong>
-                          {{
-                            formatInteger(
-                              latestActivity(selectedInstance)?.threads_running,
-                            )
-                          }}
-                          /
-                          {{
-                            formatInteger(
-                              latestActivity(selectedInstance)?.row_lock_waits,
-                            )
-                          }}
-                        </strong>
-                      </header>
-                      <div class="mini-trend">
-                        <svg
-                          v-if="
-                            activityPlot(selectedInstance, 120, 32, 3)
-                              .hasData
-                          "
-                          viewBox="0 0 120 32"
-                          preserveAspectRatio="none"
-                          aria-hidden="true"
-                        >
-                          <g
-                            v-for="(segment, segmentIndex) in activityPlot(selectedInstance, 120, 32, 3).segments"
-                            :key="segmentIndex"
-                          >
-                            <polyline
-                              v-if="segment.dots.length > 1"
-                              :points="segment.points"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.7"
-                              vector-effect="non-scaling-stroke"
-                            />
-                            <circle
-                              v-for="(dot, dotIndex) in segment.dots"
-                              :key="dotIndex"
-                              :cx="dot.x"
-                              :cy="dot.y"
-                              r="1.4"
-                              fill="currentColor"
-                            />
-                          </g>
-                        </svg>
-                        <span v-else>暂无活跃状态趋势</span>
-                      </div>
-                    </article>
-                  </div>
-                  <p
-                    v-if="
-                      latestActiveExecutions(selectedInstance)
-                        ?.active_executions !== undefined
-                    "
-                    class="active-execution-note"
-                  >
-                    当前活跃执行
-                    {{
-                      formatInteger(
-                        latestActiveExecutions(selectedInstance)
-                          ?.active_executions,
-                      )
-                    }}
-                    条
-                  </p>
-                  <p
-                    v-if="
-                      latestActivity(selectedInstance)?.threads_connected !== undefined ||
-                      latestActivity(selectedInstance)?.io
-                    "
-                    class="active-execution-note"
-                  >
-                    连接
-                    {{
-                      formatInteger(
-                        latestActivity(selectedInstance)?.threads_connected,
-                      )
-                    }}/{{ formatInteger(latestActivity(selectedInstance)?.max_connections) }}
-                    · 利用率
-                    {{
-                      formatPercent(
-                        latestActivity(selectedInstance)?.connection_utilization,
-                      )
-                    }}
-                    · 新增拒绝
-                    {{
-                      formatInteger(
-                        latestActivity(selectedInstance)?.connection_refusal_delta,
-                      )
-                    }}
-                    · I/O
-                    {{
-                      ioObservationLabel(
-                        latestActivity(selectedInstance)?.io?.state,
-                      )
-                    }}
-                  </p>
-                </section>
-
-                <section class="detail-section">
-                  <header class="detail-section-heading">
-                    <h3>当前与最近事件</h3>
-                    <span v-if="selectedEvent">{{ selectedEvent.label }}</span>
-                  </header>
-                  <div v-if="selectedEvent" class="event-card">
-                    <div class="event-card-head">
-                      <strong>
-                        {{
-                          selectedEvent.event
-                            ? eventSymptomLabel(selectedEvent.event.symptom)
-                            : "尚未确认的异常观察"
-                        }}
-                      </strong>
-                      <span
-                        class="event-state"
-                        :class="selectedEvent.stateClass"
-                      >
-                        {{ selectedEvent.stateLabel }}
-                      </span>
-                    </div>
-                    <p v-if="selectedEvent.event">
-                      确认
-                      {{ formatDateTime(selectedEvent.event.confirmed_at) }}
-                      <template v-if="selectedEvent.event.recovered_at">
-                        · 恢复
-                        {{ formatDateTime(selectedEvent.event.recovered_at) }}
-                      </template>
-                    </p>
-                    <p v-else>
-                      观察编号
-                      <code>{{ selectedEvent.hrefId }}</code>
-                    </p>
-                    <a class="event-entry-link" :href="selectedEventHref">
-                      <Activity :size="14" aria-hidden="true" />
-                      查看{{ selectedEvent.label }}诊断
-                    </a>
-                  </div>
-                  <div v-else class="detail-empty-inline">
-                    <History :size="20" aria-hidden="true" />
-                    <div>
-                      <strong>最近 24 小时无异常事件</strong>
-                      <p>当前没有可进入诊断的事件或未确认现场。</p>
-                    </div>
-                  </div>
-
-                  <button
-                    class="active-statements-entry"
-                    type="button"
-                    :aria-label="`查看 ${selectedInstance.alias} 的活跃语句`"
-                    @click="openActiveStatements(selectedInstance)"
-                  >
-                    <span class="entry-main">
-                      <Activity :size="16" aria-hidden="true" />
-                      <span>
-                        <strong>活跃语句</strong>
-                        <small>当前现场</small>
-                      </span>
-                    </span>
-                    <span class="entry-action">打开</span>
-                  </button>
-                </section>
-
-                <section class="detail-section">
-                  <ApplicationPoolPanel
-                    :application="
-                      selectedInstance.current?.application || null
-                    "
-                  />
-                </section>
-
-                <section class="detail-section">
-                  <header class="detail-section-heading">
-                    <h3>能力与采集预算</h3>
-                    <span>{{ capabilityHeadline(selectedInstance) }}</span>
-                  </header>
-
-                  <div class="budget-summary">
-                    <div>
-                      <span>采集预算</span>
-                      <strong
-                        :class="
-                          selectedInstance.budget_state
-                            ? `budget-${selectedInstance.budget_state.status}`
-                            : ''
-                        "
-                      >
-                        {{
-                          budgetStatusLabel(selectedInstance.budget_state)
-                        }}
-                      </strong>
-                    </div>
-                    <template v-if="selectedInstance.budget_state">
-                      <p>
-                        采样档位
-                        {{
-                          budgetTierLabels[
-                            selectedInstance.budget_state.sampling_tier
-                          ] || selectedInstance.budget_state.sampling_tier
-                        }}
-                        · 保护阶段
-                        {{
-                          budgetProtectionLabels[
-                            selectedInstance.budget_state.protection_stage
-                          ] ||
-                          selectedInstance.budget_state.protection_stage
-                        }}
-                      </p>
-                      <p
-                        v-if="stoppedTaskText(selectedInstance.budget_state)"
-                        class="access-warning"
-                      >
-                        已停止：
-                        {{ stoppedTaskText(selectedInstance.budget_state) }}
-                      </p>
-                      <p
-                        v-if="budgetReasonText(selectedInstance.budget_state)"
-                        class="access-note"
-                      >
-                        降级原因：
-                        {{ budgetReasonText(selectedInstance.budget_state) }}
-                      </p>
-                      <p
-                        v-else-if="
-                          selectedInstance.budget_state.status === 'normal'
-                        "
-                        class="access-note"
-                      >
-                        当前未触发降频或停止。
-                      </p>
-                    </template>
-                    <p v-else class="access-note">尚未上报预算状态。</p>
-                  </div>
-
-                  <ul
-                    v-if="capabilityItems(selectedInstance).length > 0"
-                    class="capability-list"
-                  >
-                    <li
-                      v-for="item in capabilityItems(selectedInstance)"
-                      :key="`${selectedInstance.instance_id}-${item.name}`"
-                      class="capability-item"
-                      :class="`status-${item.status}`"
-                    >
-                      <div class="capability-line">
-                        <span>{{ capabilityName(item.name) }}</span>
-                        <strong>{{ capabilityStatusLabel(item.status) }}</strong>
-                      </div>
-                      <p v-if="item.missing?.length">
-                        缺少：{{ item.missing.map(missingLabel).join("、") }}
-                      </p>
-                      <p v-if="item.impact && item.impact !== 'none'">
-                        影响：{{ impactLabel(item.impact) }}
-                      </p>
-                    </li>
-                  </ul>
-                  <p v-else class="access-note">
-                    {{
-                      selectedInstance.capability_summary
-                        ? "当前批次只包含能力摘要，等待常驻采集上报明细。"
-                        : "等待采集端完成能力自检。"
-                    }}
-                  </p>
-                </section>
+              <div class="card-top">
+                <span class="card-db"><Database :size="19" aria-hidden="true" /></span>
+                <strong class="card-name">{{ instance.alias }}</strong>
+                <span class="card-status" :style="{ '--tone': cardStatus(instance).color }">{{ cardStatus(instance).label }}</span>
               </div>
-
-              <footer class="detail-footer">
-                <span>
-                  <UserRound :size="14" aria-hidden="true" />
-                  {{ session?.username || "—" }}
-                </span>
-                <span>会话有效至 {{ expiresAt }}</span>
-                <span>
-                  <ShieldCheck :size="14" aria-hidden="true" />
-                  只读观测
-                </span>
-              </footer>
-            </template>
-          </aside>
-        </div>
+              <div class="card-chart" :title="cpuMissingReason(instance)">
+                <svg v-if="cpuSparkPlot(instance, 188, 55, 3).hasData" viewBox="0 0 188 55" preserveAspectRatio="none" aria-hidden="true">
+                  <defs>
+                    <linearGradient :id="`cpu-${instance.instance_id}`" x2="0" y2="1">
+                      <stop :stop-color="instance.status === 'abnormal' ? '#ee892b' : '#3678ee'" stop-opacity=".22" />
+                      <stop :stop-color="instance.status === 'abnormal' ? '#ee892b' : '#3678ee'" stop-opacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <g v-for="(segment, segmentIndex) in cpuSparkPlot(instance, 188, 55, 3).segments" :key="segmentIndex">
+                    <polygon v-if="segment.dots.length > 1" :points="`0,55 ${segment.points} 188,55`" :fill="`url(#cpu-${instance.instance_id})`" />
+                    <polyline v-if="segment.dots.length > 1" :points="segment.points" fill="none" :stroke="instance.status === 'abnormal' ? '#ee892b' : '#3678ee'" stroke-width="1.7" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round" />
+                    <circle v-for="(dot, dotIndex) in segment.dots" :key="dotIndex" :cx="dot.x" :cy="dot.y" r="1.4" :fill="instance.status === 'abnormal' ? '#ee892b' : '#3678ee'" />
+                  </g>
+                </svg>
+                <span v-else class="muted">{{ latestCPU(instance) ? 'CPU 不可用' : '—' }}</span>
+              </div>
+              <dl class="card-metrics">
+                <div><dt>CPU</dt><dd :class="{ hot: instance.status === 'abnormal' && latestCPU(instance)?.mysql_utilization !== undefined }">{{ latestCPU(instance)?.mysql_utilization !== undefined && latestCPU(instance)?.mysql_utilization !== null ? formatPercent(latestCPU(instance).mysql_utilization) : '—' }}</dd></div>
+                <div title="目标库每秒可见的已完成语句数"><dt>目标库 SQL/s</dt><dd>{{ instance.status === 'offline' || instance.status === 'stale' || instance.status === 'never_sampled' ? '—' : formatCardRate(latestWorkload(instance)?.completions_per_second) }}</dd></div>
+                <div :title="latestActivity(instance)?.max_connections ? `实例当前连接数，上限 ${formatInteger(latestActivity(instance).max_connections)}` : '实例当前连接数'"><dt>连接数</dt><dd>{{ instance.status === 'offline' || instance.status === 'stale' || instance.status === 'never_sampled' ? '—' : formatInteger(latestActivity(instance)?.threads_connected) }}</dd></div>
+                <div><dt>活跃 SQL</dt><dd>{{ instance.status === 'offline' || instance.status === 'stale' || instance.status === 'never_sampled' ? '—' : formatInteger(latestActiveExecutions(instance)?.active_executions) }}</dd></div>
+              </dl>
+            </article>
+          </div>
+        </template>
+        <template v-else>
+          <div class="detail-tabs-bar">
+            <div class="home-tabs detail-tabs" role="tablist" aria-label="执行列表">
+              <button type="button" role="tab" :class="{ on: detailMode === 'live' }" :aria-selected="detailMode === 'live'" @click="switchDetailMode('live')">正在执行 <span class="tab-count">{{ activeDocument?.statements?.length ?? latestActiveExecutions(selectedInstance)?.active_executions ?? 0 }}</span></button>
+              <button type="button" role="tab" :class="{ on: detailMode === 'recent' }" :aria-selected="detailMode === 'recent'" @click="switchDetailMode('recent')">最近执行</button>
+            </div>
+          </div>
+          <p v-if="activeError && detailMode === 'live'" class="inline-error" role="alert">{{ activeError }}</p>
+          <p v-if="recentError && detailMode === 'recent'" class="inline-error" role="alert">{{ recentError }}</p>
+          <ExecutionList
+            v-if="detailMode === 'live'"
+            mode="live"
+            :statements="activeDocument?.statements || []"
+            :disconnected="activeDocument?.disconnected || activeDocument?.freshness === 'stale'"
+          />
+          <ExecutionList
+            v-else
+            mode="recent"
+            :statements="recentDocument?.statements || []"
+            :disconnected="recentDocument?.disconnected || recentDocument?.freshness === 'stale'"
+          />
+          <div v-if="selectedInstance" class="secondary-entry">
+            <span>{{ selectedInstance.instance_number }} · {{ selectedInstance.target_database || '—' }}</span>
+            <a v-if="selectedEventHref" :href="selectedEventHref">异常诊断</a>
+            <a v-if="selectedReplayHref" :href="selectedReplayHref">现场回放</a>
+            <span>{{ statusReasonText(selectedInstance) }}</span>
+          </div>
+        </template>
       </template>
+
     </main>
 
-    <ActiveStatementsPanel
-      v-if="activeInstance"
-      id="active-statements-panel"
-      :instance="activeInstance"
-      :snapshot="activeDocument"
-      :loading="activeLoading"
-      :error="activeError"
-      @retry="loadActiveStatements"
-      @close="closeActiveStatements"
-    />
   </div>
 </template>
 
 <style scoped>
+.back-link{display:inline-flex;align-items:center;gap:10px;margin-bottom:18px;color:#506480;font-size:14px;background:none;border:0;padding:0}
+.back-link:hover{color:var(--blue)}
+.page-title-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.page-clock{color:var(--muted);font-size:14px}
+.refresh-select{height:38px;background:#fff;border:1px solid #dae1eb;border-radius:8px;padding:0 11px;font-size:14px}
+.refresh-select:hover{border-color:#92b6ff}
+.control-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:0 11px;background:#fff;border:1px solid #dae1eb;border-radius:8px;font-size:14px;cursor:pointer}
+.control-button:hover{border-color:#92b6ff}
+.control-button.icon-only{width:38px;padding:0}
+.home-bar{display:flex;align-items:center;gap:10px;margin:24px 0 16px;min-height:42px;flex-wrap:wrap}
+.home-tabs{display:flex;align-items:center;gap:26px;height:52px}
+.home-tabs button{height:100%;font-weight:600;border-bottom:3px solid transparent;padding-top:3px;color:#56677c;background:none;border-top:0;border-left:0;border-right:0;cursor:pointer}
+.home-tabs button.on{border-bottom-color:var(--blue);color:var(--blue)}
+.tab-count{background:#e8edf5;color:#536681;font-size:13px;padding:1px 8px;border-radius:9px;margin-left:6px}
+.home-tabs button.on .tab-count{color:#205ee5;background:#e4edff}
+.home-search{display:flex;align-items:center;gap:10px;height:38px;background:#fff;border:1px solid #dae1eb;border-radius:8px;padding:0 11px;font-size:14px;color:var(--muted);margin-left:auto}
+.home-search:focus-within{border-color:#92b6ff}
+.home-search input{outline:0;width:180px;min-width:0;border:0;background:none}
+.instance-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.instance-card{background:#fff;border:1px solid #e0e6ee;border-radius:13px;box-shadow:0 2px 4px rgb(32 53 85 / 4%);padding:22px;cursor:pointer;overflow:auto}
+.instance-card:hover{border-color:#92b6ff}
+.instance-card:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.card-top{display:flex;align-items:center;gap:10px}
+.card-db{display:grid;place-items:center;border-radius:10px;background:#eff4fc;color:#4070bc;width:35px;height:35px;flex:none}
+.card-name{font-weight:600}
+.card-status{display:inline-flex;align-items:center;gap:8px;font-size:14px;color:var(--tone);white-space:nowrap;margin-left:auto}
+.card-status:before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.card-chart{height:85px;margin:16px 0;display:grid;place-items:center;color:var(--muted)}
+.card-chart svg{width:100%;height:85px;display:block}
+.card-metrics{display:flex;justify-content:space-between;gap:8px;margin:0}
+.card-metrics dt{font-size:14px;color:var(--muted);white-space:nowrap}
+.card-metrics dd{margin:3px 0 0;font-size:19px;font-weight:600}
+.card-metrics dd.hot{color:#d46116}
+.empty-panel{padding:50px;text-align:center;color:var(--muted)}
+.detail-tabs-bar{margin:24px 0 16px;min-height:42px;display:flex;align-items:center;flex-wrap:wrap}
+.secondary-entry{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:14px;color:var(--muted);font-size:14px}
+.secondary-entry a{color:var(--blue);text-decoration:none}
+@media(max-width:1180px){.instance-card{padding:16px}.card-metrics dt{font-size:13px}}
+@media(max-width:1120px){.instance-grid{grid-template-columns:repeat(2,1fr)}}
+@media(max-width:780px){.instance-grid{grid-template-columns:1fr}.home-search{margin-left:0}.home-search input{width:130px}.home-tabs{width:100%;gap:20px}}
 .patrol-page {
   padding-top: 24px;
 }

@@ -144,13 +144,16 @@ type SourceServerGeneration struct {
 }
 
 type SourceObservation struct {
-	Origin     SourceOrigin   `json:"origin"`
-	ThreadID   uint64         `json:"thread_id"`
-	EventID    uint64         `json:"event_id"`
-	EndEventID *uint64        `json:"end_event_id"`
-	TemplateID string         `json:"template_id"`
-	Scope      SourceScope    `json:"scope"`
-	Source     SourceIdentity `json:"source"`
+	Origin       SourceOrigin         `json:"origin"`
+	ThreadID     uint64               `json:"thread_id"`
+	EventID      uint64               `json:"event_id"`
+	EndEventID   *uint64              `json:"end_event_id"`
+	TemplateID   string               `json:"template_id"`
+	Scope        SourceScope          `json:"scope"`
+	Source       SourceIdentity       `json:"source"`
+	DigestText   *string              `json:"digest_text,omitempty"`
+	DigestStatus DigestTemplateStatus `json:"digest_status,omitempty"`
+	ElapsedNS    *int64               `json:"elapsed_ns,omitempty"`
 }
 
 type SourceSnapshot struct {

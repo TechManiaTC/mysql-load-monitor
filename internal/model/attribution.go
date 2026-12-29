@@ -113,6 +113,7 @@ type StatementActivity struct {
 	TemplateID string  `json:"template_id"`
 	Nested     bool    `json:"nested"`
 	LockWaitNS *uint64 `json:"lock_wait_ns"`
+	ElapsedNS  *int64  `json:"elapsed_ns,omitempty"`
 }
 
 type WaitActivity struct {

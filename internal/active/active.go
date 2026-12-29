@@ -81,6 +81,9 @@ type Statement struct {
 	TemplateID        string              `json:"template_id"`
 	Scope             model.SourceScope   `json:"scope"`
 	ObservedElapsedNS *int64              `json:"observed_elapsed_ns"`
+	ElapsedNS         *int64              `json:"elapsed_ns,omitempty"`
+	SQLText           *string             `json:"sql_text,omitempty"`
+	SQLStatus         string              `json:"sql_status"`
 	WaitState         string              `json:"wait_state"`
 	WaitEventTemplate string              `json:"wait_event_template,omitempty"`
 	LockWaitNS        *uint64             `json:"lock_wait_ns,omitempty"`
@@ -200,6 +203,7 @@ func Build(query Query) Document {
 			active,
 		)
 		scope, sources := normalizeSources(sources)
+		elapsedNS, sqlText, sqlStatus := executionEvidence(query, history, firstIndex, active, latest)
 		statement := Statement{
 			ExecutionID:       active.ExecutionID,
 			ThreadID:          active.ThreadID,
@@ -207,6 +211,9 @@ func Build(query Query) Document {
 			TemplateID:        safeTemplate(execution.TemplateID),
 			Scope:             scope,
 			ObservedElapsedNS: cloneInt64(execution.ObservedElapsedNS),
+			ElapsedNS:         elapsedNS,
+			SQLText:           sqlText,
+			SQLStatus:         sqlStatus,
 			WaitState:         safeWaitState(execution.WaitState),
 			WaitEventTemplate: safeWaitTemplate(
 				execution.WaitState,
@@ -444,6 +451,12 @@ func sanitizeSourceObservation(
 	default:
 		output.Scope = model.SourceScopeUnknown
 	}
+	if output.ElapsedNS != nil && *output.ElapsedNS < 0 {
+		output.ElapsedNS = nil
+	}
+	text, textStatus := safeDigestText(output)
+	output.DigestText = text
+	output.DigestStatus = model.DigestTemplateStatus(textStatus)
 	if privacy.ValidSourceIdentity(output.Source) {
 		output.Source = cloneSourceIdentity(output.Source)
 		return output
@@ -453,6 +466,87 @@ func sanitizeSourceObservation(
 		Reason: model.SourceReasonUnsafeValue,
 	}
 	return output
+}
+
+func safeDigestText(observation model.SourceObservation) (*string, string) {
+	switch observation.DigestStatus {
+	case model.DigestTemplateAvailable:
+		if observation.DigestText == nil {
+			return nil, string(model.DigestTemplateMissing)
+		}
+		sanitized, status := privacy.SanitizeDigestText(*observation.DigestText, 1024)
+		if status == model.DigestTemplateAvailable && sanitized == *observation.DigestText {
+			text := sanitized
+			return &text, string(status)
+		}
+		return nil, string(model.DigestTemplateUnsafe)
+	case model.DigestTemplateTruncated:
+		return nil, string(model.DigestTemplateTruncated)
+	case model.DigestTemplateUnsafe:
+		return nil, string(model.DigestTemplateUnsafe)
+	default:
+		return nil, string(model.DigestTemplateMissing)
+	}
+}
+
+func executionEvidence(query Query, history []attributionSnapshot, firstIndex int, activeExecution model.ActiveExecutionObservation, latest attributionSnapshot) (*int64, *string, string) {
+	var elapsed *int64
+	var sqlText *string
+	status := string(model.DigestTemplateMissing)
+	for _, thread := range latest.round.Activity.Threads {
+		if thread.ThreadID != activeExecution.ThreadID {
+			continue
+		}
+		for _, statement := range thread.Statements {
+			if statement.EventID == activeExecution.EventID && statement.ElapsedNS != nil && *statement.ElapsedNS >= 0 {
+				value := *statement.ElapsedNS
+				elapsed = &value
+			}
+		}
+	}
+	if len(history) == 0 {
+		return elapsed, nil, status
+	}
+	first := history[firstIndex]
+	attributionGenerations := make([]observationGeneration, 0, len(history)-firstIndex)
+	sameBatch := make(map[string]struct{})
+	for _, item := range history[firstIndex:] {
+		if generation := parseObservationGeneration(item.row); generation.present {
+			attributionGenerations = append(attributionGenerations, generation)
+		}
+		sameBatch[batchKey(item.row)] = struct{}{}
+	}
+	for _, row := range query.Observations {
+		if row.Observations == nil || row.Observations.Source == nil {
+			continue
+		}
+		if !rowWithinExecutionWindow(row, first.row, latest.row) {
+			continue
+		}
+		if !sourceMatchesExecution(row, row.Observations.Source, activeExecution.ThreadID, activeExecution.EventID, attributionGenerations, sameBatch) {
+			continue
+		}
+		for _, observation := range row.Observations.Source.Observations {
+			if observation.ThreadID != activeExecution.ThreadID || observation.EventID != activeExecution.EventID {
+				continue
+			}
+			if observation.ElapsedNS != nil && *observation.ElapsedNS >= 0 && elapsed == nil {
+				value := *observation.ElapsedNS
+				elapsed = &value
+			}
+			text, textStatus := safeDigestText(observation)
+			if text != nil {
+				sqlText = text
+				status = textStatus
+			} else if status == string(model.DigestTemplateMissing) {
+				status = textStatus
+			}
+		}
+	}
+	if sqlText != nil {
+		status = string(model.DigestTemplateAvailable)
+	}
+	return elapsed, sqlText, status
 }
 
 func cloneSourceIdentity(value model.SourceIdentity) model.SourceIdentity {

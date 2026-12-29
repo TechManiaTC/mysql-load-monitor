@@ -57,6 +57,7 @@ WHERE PROCESSLIST_ID IS NULL OR PROCESSLIST_ID <> CONNECTION_ID()`
   e.EVENT_NAME,
   e.DIGEST,
   e.LOCK_TIME,
+	e.TIMER_WAIT,
   e.NESTING_EVENT_ID,
   e.NESTING_EVENT_TYPE
 FROM performance_schema.threads t
@@ -75,6 +76,7 @@ SELECT
   h.EVENT_NAME,
   h.DIGEST,
   h.LOCK_TIME,
+  h.TIMER_WAIT,
   h.NESTING_EVENT_ID,
   h.NESTING_EVENT_TYPE
 FROM performance_schema.threads t
@@ -96,6 +98,7 @@ SELECT
   l.EVENT_NAME,
   l.DIGEST,
   l.LOCK_TIME,
+  l.TIMER_WAIT,
   l.NESTING_EVENT_ID,
   l.NESTING_EVENT_TYPE
 FROM performance_schema.threads t
