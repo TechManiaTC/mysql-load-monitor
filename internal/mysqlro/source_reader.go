@@ -94,10 +94,12 @@ const sourceHistoryLongQuery = `SELECT /*loadmon_source_collector*/
 FROM performance_schema.events_statements_history_long e
 LEFT JOIN performance_schema.threads t ON t.THREAD_ID = e.THREAD_ID`
 
-const sourceDigestTextQuery = `SELECT /*loadmon_source_collector*/
+const sourceDigestTextQueryPrefix = `SELECT /*loadmon_source_collector*/
   DIGEST, DIGEST_TEXT
 FROM performance_schema.events_statements_summary_by_digest
-WHERE DIGEST IS NOT NULL`
+WHERE DIGEST IN (`
+
+const sourceDigestTextBatchSize = 256
 
 var sourceCollectorQueryFingerprints = buildSourceCollectorQueryFingerprints(
 	sourceMetadataQuery,
@@ -107,7 +109,6 @@ var sourceCollectorQueryFingerprints = buildSourceCollectorQueryFingerprints(
 	sourceCurrentQuery,
 	sourceHistoryQuery,
 	sourceHistoryLongQuery,
-	sourceDigestTextQuery,
 )
 
 type SourceReader struct {
@@ -187,7 +188,6 @@ func (r *SourceReader) ReadSource(
 
 	metadata := r.readSourceMetadata(ctx)
 	sourceApplyMetadata(&snapshot, metadata)
-	digestTexts := r.readSourceDigestTexts(ctx, &snapshot)
 
 	consumers, consumersOK, err := r.readSourceConsumers(ctx)
 	if err != nil {
@@ -211,7 +211,6 @@ func (r *SourceReader) ReadSource(
 		targetDatabase,
 		metadata,
 		consumers,
-		digestTexts,
 		&snapshot,
 	); err != nil {
 		return model.SourceSnapshot{}, err
@@ -223,7 +222,6 @@ func (r *SourceReader) ReadSource(
 		targetDatabase,
 		metadata,
 		consumers,
-		digestTexts,
 		&snapshot,
 	); err != nil {
 		return model.SourceSnapshot{}, err
@@ -235,11 +233,11 @@ func (r *SourceReader) ReadSource(
 		targetDatabase,
 		metadata,
 		consumers,
-		digestTexts,
 		&snapshot,
 	); err != nil {
 		return model.SourceSnapshot{}, err
 	}
+	r.applySourceDigestTexts(ctx, &snapshot)
 	sortSourceObservations(snapshot.Observations)
 	return snapshot, nil
 }
@@ -249,48 +247,113 @@ type sourceDigestText struct {
 	Status   model.DigestTemplateStatus
 }
 
-func (r *SourceReader) readSourceDigestTexts(ctx context.Context, snapshot *model.SourceSnapshot) map[string]sourceDigestText {
-	rows, err := r.db.QueryContext(ctx, sourceDigestTextQuery)
-	if err != nil {
-		_, fatal := classifyOptionalError(err)
-		if fatal != nil {
-			return map[string]sourceDigestText{}
+func (r *SourceReader) applySourceDigestTexts(
+	ctx context.Context,
+	snapshot *model.SourceSnapshot,
+) {
+	seen := make(map[string]struct{}, len(snapshot.Observations))
+	digests := make([]string, 0, len(snapshot.Observations))
+	for _, observation := range snapshot.Observations {
+		digest := sourceDigestFromTemplateID(observation.TemplateID)
+		if digest == "" {
+			continue
 		}
-		snapshot.Complete = false
-		return map[string]sourceDigestText{}
+		if _, exists := seen[digest]; exists {
+			continue
+		}
+		seen[digest] = struct{}{}
+		digests = append(digests, digest)
 	}
-	defer rows.Close()
-	output := make(map[string]sourceDigestText)
-	for rows.Next() {
-		var rawDigest string
-		var rawText sql.NullString
-		if err := rows.Scan(&rawDigest, &rawText); err != nil {
+	sort.Strings(digests)
+	texts := r.readSourceDigestTexts(ctx, snapshot, digests)
+	for index := range snapshot.Observations {
+		observation := &snapshot.Observations[index]
+		observation.DigestStatus = model.DigestTemplateMissing
+		entry, found := texts[sourceDigestFromTemplateID(observation.TemplateID)]
+		if !found {
 			continue
 		}
-		digest, ok := privacy.NormalizeMySQLDigest(rawDigest)
-		if !ok {
-			continue
+		observation.DigestStatus = entry.Status
+		if entry.Template != nil {
+			text := *entry.Template
+			observation.DigestText = &text
 		}
-		if !rawText.Valid || rawText.String == "" {
-			output[digest] = sourceDigestText{Status: model.DigestTemplateMissing}
-			continue
-		}
-		sanitized, status := privacy.SanitizeDigestText(rawText.String, 1024)
-		entry := sourceDigestText{Status: status}
-		if status == model.DigestTemplateAvailable {
-			text := sanitized
-			entry.Template = &text
-		}
-		if existing, found := output[digest]; found && (existing.Status != entry.Status || !sameSourceString(existing.Template, entry.Template)) {
-			output[digest] = sourceDigestText{Status: model.DigestTemplateUnsafe}
-			continue
-		}
-		output[digest] = entry
 	}
-	if rows.Err() != nil {
-		snapshot.Complete = false
+}
+
+func (r *SourceReader) readSourceDigestTexts(
+	ctx context.Context,
+	snapshot *model.SourceSnapshot,
+	digests []string,
+) map[string]sourceDigestText {
+	output := make(map[string]sourceDigestText, len(digests))
+	for start := 0; start < len(digests); start += sourceDigestTextBatchSize {
+		end := min(start+sourceDigestTextBatchSize, len(digests))
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", end-start), ",")
+		args := make([]any, end-start)
+		for index, digest := range digests[start:end] {
+			args[index] = digest
+		}
+		rows, err := r.db.QueryContext(
+			ctx,
+			sourceDigestTextQueryPrefix+placeholders+")",
+			args...,
+		)
+		if err != nil {
+			_, fatal := classifyOptionalError(err)
+			if fatal != nil {
+				return map[string]sourceDigestText{}
+			}
+			snapshot.Complete = false
+			return output
+		}
+		for rows.Next() {
+			var rawDigest string
+			var rawText sql.NullString
+			if err := rows.Scan(&rawDigest, &rawText); err != nil {
+				continue
+			}
+			digest, ok := privacy.NormalizeMySQLDigest(rawDigest)
+			if !ok {
+				continue
+			}
+			if !rawText.Valid || rawText.String == "" {
+				output[digest] = sourceDigestText{Status: model.DigestTemplateMissing}
+				continue
+			}
+			sanitized, status := privacy.SanitizeDigestText(rawText.String, 1024)
+			entry := sourceDigestText{Status: status}
+			if status == model.DigestTemplateAvailable {
+				text := sanitized
+				entry.Template = &text
+			}
+			if existing, found := output[digest]; found &&
+				(existing.Status != entry.Status ||
+					!sameSourceString(existing.Template, entry.Template)) {
+				output[digest] = sourceDigestText{Status: model.DigestTemplateUnsafe}
+				continue
+			}
+			output[digest] = entry
+		}
+		if rows.Err() != nil {
+			snapshot.Complete = false
+		}
+		_ = rows.Close()
 	}
 	return output
+}
+
+func sourceDigestFromTemplateID(templateID string) string {
+	if !strings.HasPrefix(templateID, "mysql-digest:") {
+		return ""
+	}
+	digest, ok := privacy.NormalizeMySQLDigest(
+		strings.TrimPrefix(templateID, "mysql-digest:"),
+	)
+	if !ok {
+		return ""
+	}
+	return digest
 }
 
 func sameSourceString(left, right *string) bool {
@@ -622,7 +685,6 @@ func (r *SourceReader) readSourceTable(
 	targetDatabase string,
 	metadata sourceMetadata,
 	consumers map[string]bool,
-	digestTexts map[string]sourceDigestText,
 	snapshot *model.SourceSnapshot,
 ) error {
 	if origin == model.SourceOriginHistory &&
@@ -785,19 +847,6 @@ func (r *SourceReader) readSourceTable(
 		if timerWaitPS.Valid && timerWaitPS.Int64 >= 0 {
 			value := timerWaitPS.Int64 / 1000
 			observation.ElapsedNS = &value
-		}
-		if normalized, ok := privacy.NormalizeMySQLDigest(digest.String); ok {
-			if entry, found := digestTexts[normalized]; found {
-				observation.DigestStatus = entry.Status
-				if entry.Template != nil {
-					text := *entry.Template
-					observation.DigestText = &text
-				}
-			} else {
-				observation.DigestStatus = model.DigestTemplateMissing
-			}
-		} else {
-			observation.DigestStatus = model.DigestTemplateMissing
 		}
 		if !sqlText.Valid || strings.TrimSpace(sqlText.String) == "" {
 			observation.Source = model.SourceIdentity{
